@@ -81,20 +81,49 @@ test('rejects invalid skin attributes and stacked skin quantities', () => {
   assert.ok(errors.some(error => error.includes('seed: expected null or an integer from 0 to 1000')))
 })
 
-test('rejects customization on independent sticker and charm inventory entries', () => {
+test('keeps a charm pattern seed but rejects other customization on stickers and charms', () => {
   const document = validDocument()
+  // A sticker has no customization at all.
   Object.assign(document.profiles[0].items[1], {
     customization: {
       float: null,
-      seed: null,
+      seed: 12,
       statTrak: null,
       customName: null,
     },
   })
 
   assert.ok(validateArmoryDocument(document).some(error =>
-    error.includes('only skins may have skin customization'),
+    error.includes('only skins and charms may have customization'),
   ))
+
+  // A charm keeps its pattern seed, and nothing else.
+  const charmDocument = validDocument()
+  charmDocument.profiles[0].items[1] = {
+    ...charmDocument.profiles[0].items[1],
+    kind: 'charm',
+    customization: {
+      float: 0.2,
+      seed: 1001,
+      statTrak: { enabled: false, kills: 0 },
+      customName: 'Charm',
+    } as never,
+  }
+
+  const errors = validateArmoryDocument(charmDocument)
+  assert.ok(errors.some(error => error.includes('customization.float: a charm has no float')))
+  assert.ok(errors.some(error => error.includes('customization.statTrak: a charm has no StatTrak counter')))
+  assert.ok(errors.some(error => error.includes('customization.customName: a charm has no name tag')))
+  assert.ok(errors.some(error => error.includes('customization.seed: expected null or an integer from 0 to 1000')))
+
+  const validCharm = validDocument()
+  validCharm.profiles[0].items[1] = {
+    ...validCharm.profiles[0].items[1],
+    kind: 'charm',
+    customization: { float: null, seed: 512, statTrak: null, customName: null },
+  }
+
+  assert.deepEqual(validateArmoryDocument(validCharm), [])
 })
 
 

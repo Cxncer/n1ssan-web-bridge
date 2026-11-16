@@ -92,6 +92,9 @@ const EQUIPMENT_FILE = path.join(DATA_DIRECTORY, 'armory-equipment.json')
 const equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE)
 const ARMORY_INVENTORY_FILE = path.join(DATA_DIRECTORY, 'armory-inventory.json')
 const MODE_FILE = path.join(DATA_DIRECTORY, 'runtime-mode.json')
+// Extra feature toggles. The native runtime watches this file, so a toggle in
+// the Armory reaches the running game without re-injecting the DLL.
+const FEATURES_FILE = path.join(DATA_DIRECTORY, 'n1ssan-features.json')
 const LOADOUT_FILE = path.join(DATA_DIRECTORY, 'loadout-profiles.json')
 const loadoutStore = new LoadoutProfilesStore(LOADOUT_FILE)
 const ATTACHMENTS_FILE = path.join(DATA_DIRECTORY, 'armory-detected-attachments.json')
@@ -256,6 +259,36 @@ async function writeRuntimeMode(mode: RuntimeMode | 'unknown'): Promise<void> {
   }
   await writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
   await rename(temporaryPath, MODE_FILE)
+}
+
+export type FeatureFlags = {
+  autoAcceptMatch: boolean
+  fpsCounter: boolean
+}
+
+const DEFAULT_FEATURES: FeatureFlags = { autoAcceptMatch: false, fpsCounter: false }
+
+async function readFeatures(): Promise<FeatureFlags> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(FEATURES_FILE, 'utf8'))
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>
+      return {
+        autoAcceptMatch: record.autoAcceptMatch === true,
+        fpsCounter: record.fpsCounter === true,
+      }
+    }
+  } catch {
+    // No file yet: every extra feature starts off.
+  }
+  return DEFAULT_FEATURES
+}
+
+async function writeFeatures(features: FeatureFlags): Promise<void> {
+  const temporaryPath = `${FEATURES_FILE}.tmp`
+  const document = { ...features, updatedAt: new Date().toISOString() }
+  await writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+  await rename(temporaryPath, FEATURES_FILE)
 }
 
 async function readRuntimeMode(): Promise<RuntimeMode | null> {
@@ -917,6 +950,39 @@ app.post('/armory/apply', async (_req: Request, res: Response) => {
     res.status(500).json({
       error: { code: 'STORAGE_FAILURE', message: 'Armory inventory could not be applied', details: [] },
     })
+  }
+})
+
+app.get('/features', async (_req: Request, res: Response) => {
+  res.status(200).json({ data: await readFeatures() })
+})
+
+app.post('/features', async (req: Request, res: Response) => {
+  if (!isObject(req.body)) {
+    res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: 'Expected a JSON object', details: [] } })
+    return
+  }
+
+  const autoAcceptMatch = req.body.autoAcceptMatch
+  const fpsCounter = req.body.fpsCounter
+
+  if ((autoAcceptMatch !== undefined && typeof autoAcceptMatch !== 'boolean') ||
+      (fpsCounter !== undefined && typeof fpsCounter !== 'boolean')) {
+    res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: 'Feature toggles must be booleans', details: [] } })
+    return
+  }
+
+  try {
+    const current = await readFeatures()
+    const next: FeatureFlags = {
+      autoAcceptMatch: typeof autoAcceptMatch === 'boolean' ? autoAcceptMatch : current.autoAcceptMatch,
+      fpsCounter: typeof fpsCounter === 'boolean' ? fpsCounter : current.fpsCounter,
+    }
+    await writeFeatures(next)
+    res.status(200).json({ data: next })
+  } catch (error) {
+    console.error('Failed to save extra features:', error)
+    res.status(500).json({ error: { code: 'STORAGE_FAILURE', message: 'Extra features could not be saved' } })
   }
 })
 

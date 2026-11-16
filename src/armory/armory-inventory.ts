@@ -30,6 +30,8 @@ export type ArmoryInventoryItem = {
   stickerKit?: number
   keychain?: number
   keychainSeed?: number
+  /** A Sticker Slab's sealed sticker; the charm is invisible without it. */
+  keychainSticker?: number
   /** Stickers and charm, flattened: one fixed key per value. */
   [attachmentKey: string]: number | string | boolean | null | undefined
 }
@@ -121,6 +123,17 @@ function rarityNumber(rarity: string | null): number {
  * Sticker kit / keychain id from a canonical definition id, for catalogue rows
  * the Bridge never receives. "cs2:sticker:bymykel-stickers:sticker-123" -> 123.
  */
+// A Sticker Slab is a charm drawn from the sticker sealed inside it: CS2 shows
+// the slab from that sealed sticker kit, and the charm itself is the display
+// case (keychain 37). Slabs are named "sticker_slab-<sealed sticker kit>".
+export function slabFromDefinitionId(definitionId: string): { sealedStickerKit: number } | null {
+  const match = /(?:^|:)sticker_slab-(\d+)$/i.exec(decodeURIComponent(definitionId))
+  if (!match) return null
+
+  const sealedStickerKit = Number(match[1])
+  return Number.isSafeInteger(sealedStickerKit) && sealedStickerKit > 0 ? { sealedStickerKit } : null
+}
+
 export function kitFromDefinitionId(definitionId: string): number | null {
   const tail = definitionId.slice(definitionId.lastIndexOf(':') + 1)
   if (!tail) return null
@@ -198,9 +211,11 @@ export function projectArmoryInventory(
       // Sticker and charm catalogues live in the browser and never reach the
       // Bridge, so the kit id also comes from the canonical instance id
       // ("cs2:sticker:bymykel-stickers:sticker-123").
+      const slab = instance.kind === 'charm' ? slabFromDefinitionId(instance.definitionId) : null
+
       const kit = (instance.kind === 'sticker'
         ? entry?.definition.stickerKitId
-        : entry?.definition.keychainId) ?? kitFromDefinitionId(instance.definitionId)
+        : slab ? 37 : entry?.definition.keychainId) ?? kitFromDefinitionId(instance.definitionId)
 
       if (!kit) {
         skipped.push({
@@ -212,6 +227,10 @@ export function projectArmoryInventory(
         })
         continue
       }
+
+      // A slab's sealed sticker comes from its definition id, or from the
+      // catalogue entry when the Bridge happens to know it.
+      const sealedStickerKit = slab?.sealedStickerKit ?? entry?.definition.sealedStickerKit ?? 0
 
       const charmSeed = typeof instance.customization?.seed === 'number'
         ? instance.customization.seed
@@ -232,7 +251,13 @@ export function projectArmoryInventory(
           kind: instance.kind,
           ...(instance.kind === 'sticker'
             ? { stickerKit: kit }
-            : { keychain: kit, keychainSeed: charmSeed }),
+            : {
+              keychain: kit,
+              keychainSeed: charmSeed,
+              // A Sticker Slab is drawn from the sticker sealed inside it, and the
+              // slab's own catalogue entry is what names that sticker.
+              ...(sealedStickerKit > 0 ? { keychainSticker: sealedStickerKit } : {}),
+            }),
         })
       }
       continue

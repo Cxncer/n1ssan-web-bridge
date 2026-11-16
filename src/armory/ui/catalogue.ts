@@ -1,0 +1,142 @@
+// Shared Armory catalogue: the skin list, the category rules and the colour
+// helpers. Both the Armory screen and the Add to inventory dialog read from
+// here so they can never disagree about what an item is called or how rare it is.
+import skinData from '../../skins.json'
+import knifeData from './knife-skins.json'
+
+export type ItemKind = 'skin' | 'sticker' | 'charm'
+
+export type Skin = {
+  id: number | string
+  weapon: string
+  name: string
+  type: string
+  rarity: string
+  color: string
+  art: string
+  description: string
+  image?: string
+  minFloat?: number | null
+  maxFloat?: number | null
+  kind?: ItemKind
+  phase?: string
+  patternId?: string
+  paintIndex?: string
+  paintKit?: number | string | null
+  gameDefinitionId?: number | null
+  stickerKitId?: number | null
+  keychainId?: number | null
+  // A Sticker Slab seals exactly one sticker; CS2 draws the slab from it.
+  sealedStickerKit?: number | null
+  // The values the filter panel offers for this item, keyed by category
+  // (rarity, crate, collection, type, effect, tournament, phase).
+  facets?: Record<string, string[]>
+  // Raw ByMykel attributes the catalogue filter matches on.
+  rarityId?: string
+  filterCrates?: string[]
+  filterCollections?: string[]
+  filterType?: string
+  filterEffect?: string
+  filterTournament?: string
+  // A sticker's finish (Foil, Holo, Gold, Glitter, Lenticular, Embroidered).
+  // The Armory shows it where the card would otherwise just say "Sticker".
+  variant?: string
+  legacyOnly?: boolean
+}
+
+export type BaseWeapon = {
+  id: string
+  name: string
+  image?: string
+  category?: { name?: string }
+  def_index?: number
+}
+
+export const catalogue = skinData as Skin[]
+export const knifeCatalogue = knifeData as Skin[]
+
+export const getCategory = (skin: Skin) => {
+  const type = (skin.type || '').toLowerCase()
+  const weapon = (skin.weapon || '').toLowerCase()
+  if (type.includes('sticker slab')) return 'Charms'
+  if (type.includes('sticker')) return 'Stickers'
+  if (type.includes('charm') || type.includes('keychain')) return 'Charms'
+  if (type.includes('glove') || weapon.includes('glove')) return 'Gloves'
+  if (type.includes('knife') || type.includes('kniv') || type.includes('melee') || weapon.includes('knife') || weapon.includes('karambit') || weapon.includes('bayonet') || weapon.includes('dagger')) return 'Knives'
+  if (type.includes('agent')) return 'Agents'
+  if (type.includes('sniper') || ['awp', 'ssg 08', 'g3sg1', 'scar-20'].includes(weapon)) return 'Snipers'
+  if (type.includes('pistol') || ['glock-18', 'usp-s', 'p2000', 'p250', 'tec-9', 'five-seven', 'cz75-auto', 'desert eagle', 'r8 revolver', 'dual berettas'].includes(weapon)) return 'Pistols'
+  if (type.includes('smg') || type.includes('machine gun') || type.includes('shotgun') || ['mac-10', 'mp7', 'mp5-sd', 'mp9', 'ump-45', 'p90', 'pp-bizon', 'nova', 'xm1014', 'mag-7', 'sawed-off', 'm249', 'negev'].includes(weapon)) return 'Mid-Tier'
+  if (type.includes('rifle') || ['ak-47', 'm4a4', 'm4a1-s', 'famas', 'galil ar', 'aug', 'sg 553'].includes(weapon)) return 'Rifles'
+  return 'Other'
+}
+
+export const legacyKnifeCatalogue = catalogue
+  .filter(s => getCategory(s) === 'Knives')
+  .map(s => ({ ...s, legacyOnly: true }))
+
+export const skinCatalogue = [
+  ...catalogue.filter(s => getCategory(s) !== 'Knives'),
+  ...knifeCatalogue,
+]
+
+export const rarityClass = (value: string) =>
+  value.toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '')
+
+export const isAgent = (skin: Skin) => getCategory(skin) === 'Agents'
+
+export const rarityRank = (value: string) =>
+  ({
+    'Consumer Grade': 1,
+    'Base Grade': 1,
+    'Industrial Grade': 2,
+    'High Grade': 2,
+    'Mil-Spec Grade': 3,
+    'Remarkable': 3,
+    'Restricted': 4,
+    'Exotic': 4,
+    'Classified': 5,
+    'Extraordinary': 5,
+    'Covert': 6,
+    'Master': 6,
+    'Contraband': 7,
+  } as Record<string, number>)[value] ?? 0
+
+// CS2's own rarity colours. Each item family renames the same tiers:
+// weapon skins Consumer..Covert, stickers/charms High Grade..Extraordinary and
+// agents Distinguished..Master all share these values, and Contraband is the
+// orange of the Howl / Howling Dawn. Knives and gloves are the gold rare special
+// tier regardless of the grade name stored with them.
+const RARITY_COLORS: Record<string, string> = {
+  'Consumer Grade': '#b0c3d9', 'Base Grade': '#b0c3d9',
+  'Industrial Grade': '#5e98d9',
+  'Mil-Spec Grade': '#4b69ff', 'High Grade': '#4b69ff', 'Distinguished': '#4b69ff',
+  'Restricted': '#8847ff', 'Remarkable': '#8847ff', 'Exceptional': '#8847ff',
+  'Classified': '#d32ce6', 'Exotic': '#d32ce6', 'Superior': '#d32ce6',
+  'Covert': '#eb4b4b', 'Extraordinary': '#eb4b4b', 'Master': '#eb4b4b',
+  'Contraband': '#e4ae39',
+}
+
+const RARE_SPECIAL_COLOR = '#e4ae39'
+
+export const rarityTextColor = (skin: Skin) => {
+  const category = getCategory(skin)
+  if (category === 'Knives' || category === 'Gloves') return RARE_SPECIAL_COLOR
+  return RARITY_COLORS[skin.rarity] ?? '#9fb3a6'
+}
+
+export const rarestFirst = (a: Skin, b: Skin) =>
+  rarityRank(b.rarity) - rarityRank(a.rarity) || a.name.localeCompare(b.name)
+
+// CS2's base-weapon catalogue lists the stock items every player owns: the CT
+// and T "Knife" entries (base_weapon-weapon_knife / weapon_knife_t) and anything
+// named "Default ...". They are not skins and cannot be chosen as a knife type,
+// so the catalogue never offers them.
+const DEFAULT_MODEL_IDS = new Set(['base_weapon-weapon_knife', 'base_weapon-weapon_knife_t'])
+
+export const isDefaultModel = (weapon: BaseWeapon) => {
+  const name = String(weapon.name ?? '').trim()
+  if (DEFAULT_MODEL_IDS.has(String(weapon.id ?? ''))) return true
+  if (/^default\b/i.test(name)) return true
+  return /^knife$/i.test(name)
+}

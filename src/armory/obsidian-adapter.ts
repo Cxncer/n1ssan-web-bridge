@@ -102,16 +102,24 @@ export function toArmoryDocument(
       const statTrakKills = Number.isSafeInteger(item.stattrakKills) && (item.stattrakKills ?? 0) >= 0
         ? item.stattrakKills ?? 0
         : 0
-      const customization = kind !== 'skin'
-        ? null
-        : {
-            float: parseFloatValue(item.float),
+      // A charm keeps the pattern seed it was added with; a sticker carries none.
+      const customization = kind === 'charm'
+        ? {
+            float: null,
             seed: parseSeedValue(item.seed),
-            statTrak: item.stattrak || statTrakKills > 0
-              ? { enabled: item.stattrak, kills: statTrakKills }
-              : null,
-            customName: item.customName.trim() || null,
+            statTrak: null,
+            customName: null,
           }
+        : kind !== 'skin'
+          ? null
+          : {
+              float: parseFloatValue(item.float),
+              seed: parseSeedValue(item.seed),
+              statTrak: item.stattrak || statTrakKills > 0
+                ? { enabled: item.stattrak, kills: statTrakKills }
+                : null,
+              customName: item.customName.trim() || null,
+            }
       const hasCustomization = customization !== null && (
         customization.float !== null ||
         customization.seed !== null ||

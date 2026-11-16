@@ -53,6 +53,8 @@ export type CatalogueDefinition = {
   stickerKitId: number | null
   /** Lootline ItemSchema keychain ID; independent charm catalogue entry. */
   keychainId: number | null
+  /** The sticker sealed inside a Sticker Slab. */
+  sealedStickerKit: number | null
   minFloat: number | null
   maxFloat: number | null
   /** External catalogue metadata used to distinguish Doppler phases / patterns. */
@@ -363,12 +365,43 @@ export function validateArmoryDocument(value: unknown): string[] {
         errors.push(`${itemPrefix}.quantity: skins must be individual instances (quantity 1)`)
       }
 
-      if (item.kind !== 'skin' && item.customization !== null) {
-        errors.push(`${itemPrefix}.customization: only skins may have skin customization`)
+      // A charm carries only the pattern seed it was added with; the rest of a
+      // customization is skin-only.
+      if (item.kind === 'sticker' && item.customization !== null) {
+        errors.push(`${itemPrefix}.customization: only skins and charms may have customization`)
       }
 
       if (item.attachments !== undefined && item.attachments !== null) {
         errors.push(...validateAttachments(item.attachments, itemPrefix))
+      }
+
+      if (item.kind === 'charm' && item.customization !== null) {
+        const charmCustomization = item.customization
+
+        if (!isRecord(charmCustomization)) {
+          errors.push(`${itemPrefix}.customization: expected an object or null`)
+        } else {
+          if (charmCustomization.float !== null && charmCustomization.float !== undefined) {
+            errors.push(`${itemPrefix}.customization.float: a charm has no float`)
+          }
+
+          if (charmCustomization.statTrak !== null && charmCustomization.statTrak !== undefined) {
+            errors.push(`${itemPrefix}.customization.statTrak: a charm has no StatTrak counter`)
+          }
+
+          if (charmCustomization.customName !== null && charmCustomization.customName !== undefined) {
+            errors.push(`${itemPrefix}.customization.customName: a charm has no name tag`)
+          }
+
+          if (
+            charmCustomization.seed !== null &&
+            (!Number.isSafeInteger(charmCustomization.seed) ||
+              (charmCustomization.seed as number) < 0 ||
+              (charmCustomization.seed as number) > 1000)
+          ) {
+            errors.push(`${itemPrefix}.customization.seed: expected null or an integer from 0 to 1000`)
+          }
+        }
       }
 
       if (item.kind === 'skin' && item.customization !== null) {

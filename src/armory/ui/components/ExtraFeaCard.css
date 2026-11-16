@@ -1,0 +1,210 @@
+@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@300;400;500;600;700&display=swap');
+
+.extra-fea-card {
+  position: relative;
+  width: 220px;
+  height: 150px;
+  box-sizing: border-box;
+  padding: 22px 20px;
+  border-radius: 18px;
+  border: none;
+  outline: none;
+  overflow: hidden;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+
+  /* Deep obsidian-violet base */
+  background: #08020f;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.75);
+}
+
+/* Liquid Blob 1: Primary bright violet wave */
+.extra-fea-card::before {
+  content: '';
+  position: absolute;
+  top: -35%;
+  right: -25%;
+  width: 190px;
+  height: 170px;
+  background: radial-gradient(
+    circle at 40% 40%,
+    rgba(139, 28, 232, 0.78) 0%,
+    rgba(88, 12, 163, 0.45) 45%,
+    transparent 75%
+  );
+  border-radius: 42% 58% 63% 37% / 45% 42% 58% 55%;
+  filter: blur(22px);
+  animation: liquidWaveOne 7s ease-in-out infinite alternate;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Liquid Blob 2: Counter-flowing indigo/magenta wave */
+.extra-fea-card::after {
+  content: '';
+  position: absolute;
+  bottom: -45%;
+  left: -15%;
+  width: 210px;
+  height: 180px;
+  background: radial-gradient(
+    circle at 60% 50%,
+    rgba(112, 18, 204, 0.75) 0%,
+    rgba(59, 7, 115, 0.4) 50%,
+    transparent 78%
+  );
+  border-radius: 58% 42% 38% 62% / 55% 60% 40% 45%;
+  filter: blur(24px);
+  animation: liquidWaveTwo 9s ease-in-out infinite alternate;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@keyframes liquidWaveOne {
+  0% {
+    transform: translate(0px, 0px) rotate(0deg) scale(1);
+    border-radius: 42% 58% 63% 37% / 45% 42% 58% 55%;
+  }
+  50% {
+    transform: translate(-35px, 25px) rotate(45deg) scale(1.18);
+    border-radius: 64% 36% 45% 55% / 58% 62% 38% 42%;
+  }
+  100% {
+    transform: translate(-15px, 55px) rotate(90deg) scale(0.95);
+    border-radius: 38% 62% 52% 48% / 40% 45% 55% 60%;
+  }
+}
+
+@keyframes liquidWaveTwo {
+  0% {
+    transform: translate(0px, 0px) rotate(0deg) scale(1.05);
+    border-radius: 58% 42% 38% 62% / 55% 60% 40% 45%;
+  }
+  50% {
+    transform: translate(45px, -30px) rotate(-50deg) scale(1.22);
+    border-radius: 35% 65% 58% 42% / 42% 38% 62% 58%;
+  }
+  100% {
+    transform: translate(20px, -55px) rotate(-100deg) scale(0.92);
+    border-radius: 50% 50% 42% 58% / 60% 48% 52% 40%;
+  }
+}
+
+/* Extra liquid caustic ripple behind active switches */
+.ambient-glow {
+  position: absolute;
+  top: 25px;
+  right: -20px;
+  width: 150px;
+  height: 150px;
+  border-radius: 48% 52% 65% 35% / 40% 58% 42% 60%;
+  background: radial-gradient(
+    circle,
+    rgba(192, 132, 252, 0.32) 0%,
+    rgba(147, 51, 234, 0.14) 50%,
+    transparent 75%
+  );
+  filter: blur(16px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  animation: liquidRipple 6s ease-in-out infinite alternate;
+  z-index: 0;
+}
+
+.ambient-glow.active {
+  opacity: 1;
+}
+
+@keyframes liquidRipple {
+  0% {
+    transform: scale(0.95) rotate(0deg);
+  }
+  100% {
+    transform: scale(1.15) rotate(65deg);
+  }
+}
+
+.extra-fea-header {
+  position: relative;
+  z-index: 1;
+  margin-bottom: 24px;
+}
+
+.extra-fea-header h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #f4f4f6;
+}
+
+.extra-fea-list {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.extra-fea-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.extra-fea-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.extra-fea-title {
+  font-size: 14px;
+  font-weight: 300;
+  color: #f0f0f3;
+  line-height: 1.2;
+}
+
+/* Toggle Switch with Custom PNG Thumb */
+.toggle-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 42px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  outline: none;
+  padding: 2px;
+  background-color: rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.toggle-switch.on {
+  background-color: #9333ea;
+  box-shadow: 0 0 14px rgba(168, 85, 247, 0.65);
+}
+
+.toggle-thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 55px;
+  background-image: url('https://i.pinimg.com/736x/af/93/7a/af937a3de76e165a003602e9be02a7cc.jpg');
+  background-size: 150%;
+  background-repeat: no-repeat;
+  background-position: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transform: translateX(0);
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.toggle-switch.on .toggle-thumb {
+  transform: translateX(20px);
+}
