@@ -13,6 +13,16 @@ export class ArmoryRevisionConflictError extends Error {
   }
 }
 
+export type ArmoryHistoryEntry = {
+  revision: number
+  savedAt: string
+  itemCount: number
+}
+
+// Ten documents is enough to undo a bad import or a delete without turning the
+// config directory into an archive; the file itself is one small JSON document.
+const HISTORY_LIMIT = 10
+
 export class ArmoryValidationError extends Error {
   readonly details: string[]
 
@@ -46,15 +56,19 @@ function cloneDocument(document: ArmoryDocument): ArmoryDocument {
 export class ArmoryStore {
   private document: ArmoryDocument = createEmptyDocument()
   private writeQueue: Promise<void> = Promise.resolve()
+  private historyEntries: { revision: number; savedAt: string; document: ArmoryDocument }[] = []
 
   private readonly filePath: string
+  private readonly historyPath: string
 
 constructor(filePath: string) {
   this.filePath = filePath
+  this.historyPath = `${filePath}.history.json`
 }
 
   async initialize(): Promise<void> {
     await mkdir(path.dirname(this.filePath), { recursive: true })
+    await this.loadHistory()
 
     try {
       this.document = await this.readDocument(this.filePath)
@@ -128,6 +142,7 @@ constructor(filePath: string) {
       const nextErrors = validateArmoryDocument(next)
       if (nextErrors.length > 0) throw new ArmoryValidationError(nextErrors)
 
+      await this.recordHistory(this.document)
       await this.persist(next)
       this.document = next
       return cloneDocument(next)
@@ -135,6 +150,92 @@ constructor(filePath: string) {
 
     this.writeQueue = operation.then(() => undefined, () => undefined)
     return operation
+  }
+
+  history(): ArmoryHistoryEntry[] {
+    return this.historyEntries.map(entry => ({
+      revision: entry.revision,
+      savedAt: entry.savedAt,
+      itemCount: entry.document.profiles.reduce(
+        (count, profile) => count + profile.items.length,
+        0,
+      ),
+    }))
+  }
+
+  // Restores one kept revision as a new revision, so the revert itself stays
+  // undoable and a stale browser tab still gets a revision conflict.
+  revert(revision: number): Promise<ArmoryDocument> {
+    const operation = this.writeQueue.then(async () => {
+      const entry = this.historyEntries.find(candidate => candidate.revision === revision)
+      if (!entry) {
+        throw new ArmoryValidationError([`history: revision ${revision} is not kept`])
+      }
+
+      const restored = {
+        ...structuredClone(entry.document),
+        revision: this.document.revision + 1,
+      }
+
+      const errors = validateArmoryDocument(restored)
+      if (errors.length > 0) throw new ArmoryValidationError(errors)
+
+      await this.recordHistory(this.document)
+      await this.persist(restored)
+      this.document = restored
+      return cloneDocument(restored)
+    })
+
+    this.writeQueue = operation.then(() => undefined, () => undefined)
+    return operation
+  }
+
+  private async recordHistory(document: ArmoryDocument): Promise<void> {
+    this.historyEntries = this.historyEntries.filter(
+      entry => entry.revision !== document.revision,
+    )
+    this.historyEntries.unshift({
+      revision: document.revision,
+      savedAt: new Date().toISOString(),
+      document: structuredClone(document),
+    })
+
+    if (this.historyEntries.length > HISTORY_LIMIT) {
+      this.historyEntries.length = HISTORY_LIMIT
+    }
+
+    await this.persistHistory()
+  }
+
+  private async persistHistory(): Promise<void> {
+    // History is a convenience, never a reason for a save to fail.
+    try {
+      const temporary = `${this.historyPath}.tmp`
+      await writeFile(temporary, JSON.stringify({ version: 1, entries: this.historyEntries }), 'utf8')
+      await rename(temporary, this.historyPath)
+    } catch {
+      // Ignore: the next successful save rewrites it.
+    }
+  }
+
+  private async loadHistory(): Promise<void> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.historyPath, 'utf8'))
+      const entries = (parsed as { entries?: unknown }).entries
+      if (!Array.isArray(entries)) return
+
+      this.historyEntries = entries
+        .filter((entry): entry is { revision: number; savedAt: string; document: ArmoryDocument } =>
+          typeof entry === 'object' && entry !== null &&
+          typeof (entry as Record<string, unknown>).revision === 'number' &&
+          typeof (entry as Record<string, unknown>).savedAt === 'string' &&
+          (entry as Record<string, unknown>).document !== undefined,
+        )
+        .filter(entry => validateArmoryDocument(entry.document).length === 0)
+        .slice(0, HISTORY_LIMIT)
+    } catch {
+      // A missing or broken history file simply starts empty.
+    }
   }
 
   private async readDocument(filePath: string): Promise<ArmoryDocument> {

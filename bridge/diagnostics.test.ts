@@ -8,6 +8,8 @@ import {
   classifyDllStatus,
   parseStatusRecord,
   readInjectorOutcome,
+  readArmoryStatus,
+  parseArmoryStatus,
   statusDirectories,
   worstCondition,
 } from './diagnostics.ts'
@@ -88,7 +90,7 @@ test('the document classifies the whole runtime from its sources', () => {
 
   assert.equal(document.protocol, 2)
   assert.equal(document.condition, 'DEGRADED')
-  assert.deepEqual(document.sources.map(source => source.id), ['dll', 'bridge', 'injector'])
+  assert.deepEqual(document.sources.map(source => source.id), ['dll', 'bridge', 'injector', 'armory', 'equipment'])
 })
 
 test('a dead Bridge is a failure with a Bridge code', () => {
@@ -162,4 +164,161 @@ test('status directories mirror the DLL and launcher lookup order', () => {
     'C:\\Users\\test\\AppData\\Local\\n1ssan\\status',
     'C:\\Temp\\n1ssan\\status',
   ])
+})
+
+const armorySample = JSON.stringify({
+  protocol: 1,
+  generatedAt: stamp(0),
+  processId: 4242,
+  slots: [
+    { team: 'CT', slot: 'rifle0', definition: 61, state: 'native', changes: 1, detail: 'native item rifle0 instance 01' },
+    { team: 'CT', slot: 'secondary0', definition: 61, state: 'saved-slot', changes: 3, detail: 'saved armory selection secondary0 instance 02' },
+    { team: 'T', slot: 'melee', definition: 515, state: 'foreign-item', changes: 2, detail: 'not an item in the active Armory profile' },
+  ],
+  counters: { restores: 2, restoreTimeouts: 1, attachReadbackFailures: 0, skippedEntities: 4 },
+})
+
+test('armory status parsing keeps known states and rejects other documents', () => {
+  const document = parseArmoryStatus(armorySample)
+  assert.ok(document)
+  assert.equal(document?.slots.length, 3)
+  assert.equal(document?.slots[1].state, 'saved-slot')
+  assert.equal(document?.counters.restoreTimeouts, 1)
+
+  const unknown = parseArmoryStatus(JSON.stringify({ protocol: 1, slots: [{ team: 'T', slot: 'melee', state: 'not-a-state' }] }))
+  assert.equal(unknown?.slots[0].state, 'unknown')
+  assert.equal(parseArmoryStatus('{'), null)
+  assert.equal(parseArmoryStatus(JSON.stringify({ protocol: 2, slots: [] })), null)
+})
+
+test('diagnostics degrade when a slot is not painting an Armory item', () => {
+  const document = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    armory: parseArmoryStatus(armorySample),
+    nowMs: NOW,
+  })
+
+  const source = document.sources.find(entry => entry.id === 'armory')
+  assert.equal(source?.condition, 'DEGRADED')
+  assert.match(source?.message ?? '', /2 of 3 slots painted/)
+  // The slot document travels with the response; the panel renders from it.
+  assert.equal(document.armory?.slots.length, 3)
+  assert.equal(document.armory?.slots[1].state, 'saved-slot')
+
+  const healthy = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    armory: parseArmoryStatus(JSON.stringify({
+      protocol: 1,
+      generatedAt: stamp(0),
+      processId: 4242,
+      slots: [{ team: 'CT', slot: 'rifle0', definition: 61, state: 'saved-slot', changes: 1, detail: 'saved' }],
+      counters: { restores: 1, restoreTimeouts: 0, attachReadbackFailures: 0, skippedEntities: 0 },
+    })),
+    nowMs: NOW,
+  })
+  assert.equal(healthy.sources.find(entry => entry.id === 'armory')?.condition, 'READY')
+})
+
+test('a slot report from a closed session is stale, not healthy', () => {
+  const document = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    armory: parseArmoryStatus(armorySample),
+    nowMs: NOW + 10 * 60_000,
+  })
+
+  const source = document.sources.find(entry => entry.id === 'armory')
+  assert.equal(source?.condition, 'STALE')
+  assert.equal(source?.code, 'W_STATUS_STALE')
+  assert.match(source?.message ?? '', /10 min ago/)
+})
+
+test('untrusted offsets disable painting instead of writing to the wrong field', () => {
+  const document = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    armory: parseArmoryStatus(JSON.stringify({
+      protocol: 1,
+      generatedAt: stamp(0),
+      processId: 4242,
+      buildId: 'armory-obsidian-3.0',
+      slots: [],
+      counters: { restores: 0, restoreTimeouts: 0, attachReadbackFailures: 0, skippedEntities: 0, drift: 0 },
+      offsets: { checked: 28, applied: 20, unresolved: 8, coreTrusted: false, spawnTime: false },
+    })),
+    nowMs: NOW,
+  })
+
+  const source = document.sources.find(entry => entry.id === 'armory')
+  assert.equal(source?.condition, 'DEGRADED')
+  assert.match(source?.message ?? '', /Paint writes are disabled/)
+})
+
+test('drift and build identity reach the summary line', () => {
+  const document = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    armory: parseArmoryStatus(JSON.stringify({
+      protocol: 1,
+      generatedAt: stamp(0),
+      processId: 4242,
+      buildId: 'armory-obsidian-3.0',
+      slots: [
+        { team: 'CT', slot: 'rifle0', definition: 60, state: 'saved-slot', changes: 2, detail: 'saved' },
+        { team: 'T', slot: 'rifle0', definition: 7, state: 'native', changes: 1, detail: 'native' },
+      ],
+      counters: { restores: 1, restoreTimeouts: 0, attachReadbackFailures: 0, skippedEntities: 0, drift: 3 },
+    })),
+    nowMs: NOW,
+  })
+
+  const source = document.sources.find(entry => entry.id === 'armory')
+  assert.equal(source?.condition, 'READY')
+  assert.match(source?.message ?? '', /CT 1\/1 · T 1\/1/)
+  assert.match(source?.message ?? '', /3 mid-match reverts re-applied/)
+  assert.match(source?.message ?? '', /build armory-obsidian-3\.0/)
+})
+
+test('assignment coverage reports both files and warns when the native map is empty', () => {
+  const healthy = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    equipment: { loadout: { T: 7, CT: 8 }, native: { T: 15, CT: 14 } },
+    nowMs: NOW,
+  })
+
+  const source = healthy.sources.find(entry => entry.id === 'equipment')
+  assert.equal(source?.condition, 'READY')
+  assert.match(source?.message ?? '', /Loadout 15 \(CT 8 \/ T 7\)/)
+  assert.match(source?.message ?? '', /native map 29 \(CT 14 \/ T 15\)/)
+
+  const missingNative = buildDiagnostics({
+    dll: null,
+    bridge: { online: true, runtimeMode: 'armory', armoryRevision: 5, itemCount: 3 },
+    equipment: { loadout: { T: 7, CT: 8 }, native: { T: 0, CT: 0 } },
+    nowMs: NOW,
+  })
+
+  assert.equal(
+    missingNative.sources.find(entry => entry.id === 'equipment')?.condition,
+    'DEGRADED',
+  )
+})
+
+test('armory status reader loads the published file and tolerates a missing directory', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'n1ssan-armory-'))
+  try {
+    writeFileSync(path.join(directory, 'armory-4242.json'), armorySample)
+    writeFileSync(path.join(directory, 'cs2-4242.status'), 'ignored')
+
+    const document = readArmoryStatus([directory])
+    assert.equal(document?.processId, 4242)
+    assert.equal(document?.slots.length, 3)
+
+    assert.equal(readArmoryStatus([path.join(directory, 'missing')]), null)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

@@ -121,6 +121,56 @@ export async function writeArmoryDocument(
   return extractDocument(payload, response.status)
 }
 
+export type ArmoryHistoryEntry = {
+  revision: number
+  savedAt: string
+  itemCount: number
+}
+
+export async function readArmoryHistory(
+  fetcher: ArmoryFetcher = fetch,
+): Promise<ArmoryHistoryEntry[]> {
+  let response: Response
+  try {
+    response = await fetcher(`${ARMORY_BRIDGE_URL}/armory/history`)
+  } catch {
+    throw new ArmoryBridgeError(
+      'Could not connect to the n1ssan Bridge while reading Armory history.',
+      0,
+      'CONNECTION_FAILED',
+    )
+  }
+
+  const payload = await readJson(response)
+  if (!response.ok) throw responseError(payload, response.status)
+  const data = (payload as { data?: unknown }).data
+  return Array.isArray(data) ? (data as ArmoryHistoryEntry[]) : []
+}
+
+export async function revertArmoryDocument(
+  revision: number,
+  fetcher: ArmoryFetcher = fetch,
+): Promise<ArmoryDocument> {
+  let response: Response
+  try {
+    response = await fetcher(`${ARMORY_BRIDGE_URL}/armory/revert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision }),
+    })
+  } catch {
+    throw new ArmoryBridgeError(
+      'Could not connect to the n1ssan Bridge while restoring Armory.',
+      0,
+      'CONNECTION_FAILED',
+    )
+  }
+
+  const payload = await readJson(response)
+  if (!response.ok) throw responseError(payload, response.status)
+  return extractDocument(payload, response.status)
+}
+
 export type ArmoryApplyResult = {
   mode: 'armory'
   runtime: {

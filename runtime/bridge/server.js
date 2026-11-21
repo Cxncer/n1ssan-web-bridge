@@ -239,11 +239,30 @@ function validateArmoryDocument(value) {
       } else if (item.kind === "skin" && item.quantity !== 1) {
         errors.push(`${itemPrefix}.quantity: skins must be individual instances (quantity 1)`);
       }
-      if (item.kind !== "skin" && item.customization !== null) {
-        errors.push(`${itemPrefix}.customization: only skins may have skin customization`);
+      if (item.kind === "sticker" && item.customization !== null) {
+        errors.push(`${itemPrefix}.customization: only skins and charms may have customization`);
       }
       if (item.attachments !== void 0 && item.attachments !== null) {
         errors.push(...validateAttachments(item.attachments, itemPrefix));
+      }
+      if (item.kind === "charm" && item.customization !== null) {
+        const charmCustomization = item.customization;
+        if (!isRecord(charmCustomization)) {
+          errors.push(`${itemPrefix}.customization: expected an object or null`);
+        } else {
+          if (charmCustomization.float !== null && charmCustomization.float !== void 0) {
+            errors.push(`${itemPrefix}.customization.float: a charm has no float`);
+          }
+          if (charmCustomization.statTrak !== null && charmCustomization.statTrak !== void 0) {
+            errors.push(`${itemPrefix}.customization.statTrak: a charm has no StatTrak counter`);
+          }
+          if (charmCustomization.customName !== null && charmCustomization.customName !== void 0) {
+            errors.push(`${itemPrefix}.customization.customName: a charm has no name tag`);
+          }
+          if (charmCustomization.seed !== null && (!Number.isSafeInteger(charmCustomization.seed) || charmCustomization.seed < 0 || charmCustomization.seed > 1e3)) {
+            errors.push(`${itemPrefix}.customization.seed: expected null or an integer from 0 to 1000`);
+          }
+        }
       }
       if (item.kind === "skin" && item.customization !== null) {
         const customization = item.customization;
@@ -282,6 +301,7 @@ var ArmoryRevisionConflictError = class extends Error {
     this.name = "ArmoryRevisionConflictError";
   }
 };
+var HISTORY_LIMIT = 10;
 var ArmoryValidationError = class extends Error {
   details;
   constructor(details) {
@@ -311,12 +331,16 @@ function cloneDocument(document) {
 var ArmoryStore = class {
   document = createEmptyDocument();
   writeQueue = Promise.resolve();
+  historyEntries = [];
   filePath;
+  historyPath;
   constructor(filePath) {
     this.filePath = filePath;
+    this.historyPath = `${filePath}.history.json`;
   }
   async initialize() {
     await mkdir2(path2.dirname(this.filePath), { recursive: true });
+    await this.loadHistory();
     try {
       this.document = await this.readDocument(this.filePath);
       return;
@@ -373,12 +397,78 @@ var ArmoryStore = class {
       };
       const nextErrors = validateArmoryDocument(next);
       if (nextErrors.length > 0) throw new ArmoryValidationError(nextErrors);
+      await this.recordHistory(this.document);
       await this.persist(next);
       this.document = next;
       return cloneDocument(next);
     });
     this.writeQueue = operation.then(() => void 0, () => void 0);
     return operation;
+  }
+  history() {
+    return this.historyEntries.map((entry) => ({
+      revision: entry.revision,
+      savedAt: entry.savedAt,
+      itemCount: entry.document.profiles.reduce(
+        (count, profile) => count + profile.items.length,
+        0
+      )
+    }));
+  }
+  // Restores one kept revision as a new revision, so the revert itself stays
+  // undoable and a stale browser tab still gets a revision conflict.
+  revert(revision) {
+    const operation = this.writeQueue.then(async () => {
+      const entry = this.historyEntries.find((candidate) => candidate.revision === revision);
+      if (!entry) {
+        throw new ArmoryValidationError([`history: revision ${revision} is not kept`]);
+      }
+      const restored = {
+        ...structuredClone(entry.document),
+        revision: this.document.revision + 1
+      };
+      const errors = validateArmoryDocument(restored);
+      if (errors.length > 0) throw new ArmoryValidationError(errors);
+      await this.recordHistory(this.document);
+      await this.persist(restored);
+      this.document = restored;
+      return cloneDocument(restored);
+    });
+    this.writeQueue = operation.then(() => void 0, () => void 0);
+    return operation;
+  }
+  async recordHistory(document) {
+    this.historyEntries = this.historyEntries.filter(
+      (entry) => entry.revision !== document.revision
+    );
+    this.historyEntries.unshift({
+      revision: document.revision,
+      savedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      document: structuredClone(document)
+    });
+    if (this.historyEntries.length > HISTORY_LIMIT) {
+      this.historyEntries.length = HISTORY_LIMIT;
+    }
+    await this.persistHistory();
+  }
+  async persistHistory() {
+    try {
+      const temporary = `${this.historyPath}.tmp`;
+      await writeFile(temporary, JSON.stringify({ version: 1, entries: this.historyEntries }), "utf8");
+      await rename(temporary, this.historyPath);
+    } catch {
+    }
+  }
+  async loadHistory() {
+    try {
+      const parsed = JSON.parse(await readFile2(this.historyPath, "utf8"));
+      const entries = parsed.entries;
+      if (!Array.isArray(entries)) return;
+      this.historyEntries = entries.filter(
+        (entry) => typeof entry === "object" && entry !== null && typeof entry.revision === "number" && typeof entry.savedAt === "string" && entry.document !== void 0
+      ).filter((entry) => validateArmoryDocument(entry.document).length === 0).slice(0, HISTORY_LIMIT);
+    } catch {
+    }
   }
   async readDocument(filePath) {
     const contents = await readFile2(filePath, "utf8");
@@ -38157,6 +38247,7 @@ function catalogueDefinitionId(kind, sourceIdValue, sourceOverride) {
   const source = sourceOverride ?? inferSource(kind, sourceId);
   return `cs2:${kind}:${source}:${encodeURIComponent(sourceId)}`;
 }
+var SLAB_KEYCHAIN_ID = 37;
 function toCatalogueDefinition(record) {
   const kind = record.kind ?? "skin";
   const rawId = String(record.id).trim();
@@ -38164,6 +38255,8 @@ function toCatalogueDefinition(record) {
   const sourceId = canonical?.sourceId ?? rawId;
   const source = canonical?.source ?? record.source ?? inferSource(kind, sourceId);
   const rawPaintKit = record.paintKit ?? record.paintIndex;
+  const slabMatch = kind === "charm" ? /^sticker_slab-(\d+)$/i.exec(sourceId) : null;
+  const slabSealedKit = slabMatch ? Number(slabMatch[1]) : 0;
   return {
     id: catalogueDefinitionId(kind, sourceId, source),
     source,
@@ -38184,7 +38277,8 @@ function toCatalogueDefinition(record) {
     paintKitId: positiveInteger(rawPaintKit),
     // ByMykel def_index is the CS2 sticker-kit / keychain definition index in these feeds.
     stickerKitId: positiveInteger(record.stickerKitId ?? (kind === "sticker" ? record.def_index : null)),
-    keychainId: positiveInteger(record.keychainId ?? (kind === "charm" ? record.def_index : null)),
+    keychainId: slabSealedKit > 0 ? SLAB_KEYCHAIN_ID : positiveInteger(record.keychainId ?? (kind === "charm" ? record.def_index : null)),
+    sealedStickerKit: slabSealedKit > 0 ? slabSealedKit : positiveInteger(record.sealedStickerKit),
     minFloat: typeof record.minFloat === "number" ? record.minFloat : null,
     maxFloat: typeof record.maxFloat === "number" ? record.maxFloat : null,
     phase: record.phase ?? null,
@@ -38294,6 +38388,12 @@ function rarityNumber(rarity) {
   if (!rarity) return 4;
   return RARITY_NUMBER[rarity] ?? 4;
 }
+function slabFromDefinitionId(definitionId) {
+  const match = /(?:^|:)sticker_slab-(\d+)$/i.exec(decodeURIComponent(definitionId));
+  if (!match) return null;
+  const sealedStickerKit = Number(match[1]);
+  return Number.isSafeInteger(sealedStickerKit) && sealedStickerKit > 0 ? { sealedStickerKit } : null;
+}
 function kitFromDefinitionId(definitionId) {
   const tail = definitionId.slice(definitionId.lastIndexOf(":") + 1);
   if (!tail) return null;
@@ -38348,7 +38448,8 @@ function projectArmoryInventory(armory, catalogue, schemaItems) {
     }
     const entry = catalogue.get(instance.definitionId);
     if (instance.kind === "sticker" || instance.kind === "charm") {
-      const kit = (instance.kind === "sticker" ? entry?.definition.stickerKitId : entry?.definition.keychainId) ?? kitFromDefinitionId(instance.definitionId);
+      const slab = instance.kind === "charm" ? slabFromDefinitionId(instance.definitionId) : null;
+      const kit = (instance.kind === "sticker" ? entry?.definition.stickerKitId : slab ? 37 : entry?.definition.keychainId) ?? kitFromDefinitionId(instance.definitionId);
       if (!kit) {
         skipped.push({
           instanceId: instance.id,
@@ -38357,6 +38458,7 @@ function projectArmoryInventory(armory, catalogue, schemaItems) {
         });
         continue;
       }
+      const sealedStickerKit = slab?.sealedStickerKit ?? entry?.definition.sealedStickerKit ?? 0;
       const charmSeed = typeof instance.customization?.seed === "number" ? instance.customization.seed : 0;
       for (let copy = 0; copy < copies; ++copy) {
         items.push({
@@ -38371,7 +38473,13 @@ function projectArmoryInventory(armory, catalogue, schemaItems) {
           rarity: rarityNumber(entry?.definition.rarity ?? null),
           customName: null,
           kind: instance.kind,
-          ...instance.kind === "sticker" ? { stickerKit: kit } : { keychain: kit, keychainSeed: charmSeed }
+          ...instance.kind === "sticker" ? { stickerKit: kit } : {
+            keychain: kit,
+            keychainSeed: charmSeed,
+            // A Sticker Slab is drawn from the sticker sealed inside it, and the
+            // slab's own catalogue entry is what names that sticker.
+            ...sealedStickerKit > 0 ? { keychainSticker: sealedStickerKit } : {}
+          }
         });
       }
       continue;
@@ -38783,13 +38891,246 @@ function buildDiagnostics(input) {
       message: input.injectorOutcome?.message ?? "No injector result recorded for this session",
       action: input.injectorOutcome?.code === "OK" ? "No action required." : "Injection is reported by the launcher; re-run Apply to retry.",
       updatedAt: input.injectorOutcome?.updatedAt ?? null
-    }
+    },
+    armorySource(input.armory, nowMs),
+    equipmentSource(input.equipment, nowMs)
   ];
   return {
     protocol: STATUS_PROTOCOL,
     generatedAt: new Date(nowMs).toISOString(),
     condition: worstCondition(sources.map((source) => source.condition)),
-    sources
+    sources,
+    // The UI renders the per-slot list from this, not from the summary source.
+    armory: input.armory ?? null
+  };
+}
+var ARMORY_SLOT_STATES = [
+  "native",
+  "saved-slot",
+  "no-selection",
+  "foreign-item",
+  "definition-mismatch",
+  "no-projection",
+  "not-owned",
+  "unknown-slot",
+  "unknown"
+];
+var STATES_WITH_A_TARGET = ["native", "saved-slot"];
+function readCount(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0;
+}
+function parseArmoryStatus(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const document = parsed;
+  if (readCount(document.protocol) !== 1) return null;
+  if (!Array.isArray(document.slots)) return null;
+  const slots = [];
+  for (const entry of document.slots) {
+    if (!entry || typeof entry !== "object") continue;
+    const slot = entry;
+    const state = typeof slot.state === "string" && ARMORY_SLOT_STATES.includes(slot.state) ? slot.state : "unknown";
+    slots.push({
+      team: typeof slot.team === "string" ? slot.team : "?",
+      slot: typeof slot.slot === "string" && slot.slot ? slot.slot : "?",
+      definition: readCount(slot.definition),
+      state,
+      changes: readCount(slot.changes),
+      detail: typeof slot.detail === "string" ? slot.detail : ""
+    });
+  }
+  const counters = document.counters && typeof document.counters === "object" ? document.counters : {};
+  return {
+    protocol: 1,
+    generatedAt: typeof document.generatedAt === "string" ? document.generatedAt : (/* @__PURE__ */ new Date(0)).toISOString(),
+    processId: readCount(document.processId),
+    buildId: typeof document.buildId === "string" ? document.buildId : "",
+    slots,
+    counters: {
+      restores: readCount(counters.restores),
+      restoreTimeouts: readCount(counters.restoreTimeouts),
+      attachReadbackFailures: readCount(counters.attachReadbackFailures),
+      skippedEntities: readCount(counters.skippedEntities),
+      drift: readCount(counters.drift)
+    },
+    offsets: readOffsets(document.offsets)
+  };
+}
+function readOffsets(value) {
+  if (!value || typeof value !== "object") return null;
+  const offsets = value;
+  return {
+    checked: readCount(offsets.checked),
+    applied: readCount(offsets.applied),
+    unresolved: readCount(offsets.unresolved),
+    coreTrusted: offsets.coreTrusted !== false,
+    spawnTime: offsets.spawnTime === true
+  };
+}
+function readArmoryStatus(directories = statusDirectories()) {
+  let newest = null;
+  for (const directory of directories) {
+    let entries;
+    try {
+      entries = readdirSync(directory).filter((name) => /^armory-\d+\.json$/.test(name));
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const file = path4.join(directory, entry);
+      try {
+        const mtime = statSync(file).mtimeMs;
+        if (newest && mtime <= newest.mtime) continue;
+        const document = parseArmoryStatus(readFileSync(file, "utf8"));
+        if (document) newest = { document, mtime };
+      } catch {
+      }
+    }
+  }
+  return newest?.document ?? null;
+}
+var ARMORY_DOCUMENT_MAX_AGE_MS = 5 * 6e4;
+function teamSplit(slots) {
+  const parts = [];
+  for (const team of ["CT", "T"]) {
+    const teamSlots = slots.filter((slot) => slot.team === team);
+    if (teamSlots.length === 0) continue;
+    const painted = teamSlots.filter((slot) => STATES_WITH_A_TARGET.includes(slot.state)).length;
+    parts.push(`${team} ${painted}/${teamSlots.length}`);
+  }
+  return parts.join(" \xB7 ");
+}
+function armorySource(armory, nowMs = Date.now()) {
+  if (!armory) {
+    return {
+      id: "armory",
+      label: "Armory paint state",
+      condition: "UNKNOWN",
+      code: "W_STATUS_MISSING",
+      message: "No slot state published yet",
+      action: "Start CS2 with the DLL injected; every slot then reports what it painted.",
+      updatedAt: null
+    };
+  }
+  const generatedMs = Date.parse(armory.generatedAt);
+  const ageMs = Number.isFinite(generatedMs) ? nowMs - generatedMs : Number.NaN;
+  const stale = !Number.isFinite(ageMs) || ageMs > ARMORY_DOCUMENT_MAX_AGE_MS;
+  const updatedAt = Number.isFinite(generatedMs) ? new Date(generatedMs).toISOString() : null;
+  if (stale) {
+    const minutes = Number.isFinite(ageMs) ? Math.max(1, Math.round(ageMs / 6e4)) : null;
+    return {
+      id: "armory",
+      label: "Armory paint state",
+      condition: "STALE",
+      code: "W_STATUS_STALE",
+      message: `Last slot report was ${minutes === null ? "from an unknown time" : `${minutes} min ago`}` + (armory.buildId ? ` \xB7 build ${armory.buildId}` : ""),
+      action: "Start CS2 with the DLL injected; the slot list below belongs to that earlier session.",
+      updatedAt
+    };
+  }
+  const offsets = armory.offsets;
+  if (offsets && !offsets.coreTrusted) {
+    return {
+      id: "armory",
+      label: "Armory paint state",
+      condition: "DEGRADED",
+      code: "W_OPTIONAL_FEATURE_UNAVAILABLE",
+      message: `Paint writes are disabled on this build \xB7 ${offsets.unresolved} of ${offsets.checked} fields not found by name`,
+      action: "The hardcoded offsets belong to another CS2 build. Update them; until then the game keeps its real skins.",
+      updatedAt
+    };
+  }
+  if (armory.slots.length === 0) {
+    const detail = offsets ? ` \xB7 offsets ${offsets.applied}/${offsets.checked} by name` : "";
+    return {
+      id: "armory",
+      label: "Armory paint state",
+      condition: "UNKNOWN",
+      code: "W_STATUS_MISSING",
+      message: `No slot state published yet${detail}`,
+      action: "Start CS2 with the DLL injected; every slot then reports what it painted.",
+      updatedAt
+    };
+  }
+  const painting = armory.slots.filter((slot) => STATES_WITH_A_TARGET.includes(slot.state));
+  const problems = armory.slots.filter((slot) => !STATES_WITH_A_TARGET.includes(slot.state));
+  const saved = painting.filter((slot) => slot.state === "saved-slot").length;
+  const drift = armory.counters.drift;
+  const driftNote = drift > 0 ? ` \xB7 ${drift} mid-match revert${drift === 1 ? "" : "s"} re-applied` : "";
+  const teamNote = teamSplit(armory.slots);
+  const buildNote = armory.buildId ? ` \xB7 build ${armory.buildId}` : "";
+  if (problems.length > 0) {
+    return {
+      id: "armory",
+      label: "Armory paint state",
+      condition: "DEGRADED",
+      code: "W_OPTIONAL_FEATURE_UNAVAILABLE",
+      message: `${painting.length} of ${armory.slots.length} slots painted${teamNote ? ` (${teamNote})` : ""} \xB7 ${problems.length} not showing a skin${driftNote}${buildNote}`,
+      action: "Open the slot list below to see which slot, and why the game does not hold an Armory item there.",
+      updatedAt
+    };
+  }
+  return {
+    id: "armory",
+    label: "Armory paint state",
+    condition: "READY",
+    code: "OK",
+    message: `All ${armory.slots.length} slots painted${teamNote ? ` (${teamNote})` : ""} \xB7 ${saved} from the saved selection${driftNote}${buildNote}`,
+    action: "No action required.",
+    updatedAt
+  };
+}
+var total = (counts) => counts.T + counts.CT;
+function equipmentSource(coverage, nowMs = Date.now()) {
+  if (!coverage) {
+    return {
+      id: "equipment",
+      label: "Slot assignments",
+      condition: "UNKNOWN",
+      code: "W_STATUS_MISSING",
+      message: "No assignment files read yet",
+      action: "Open the Armory and apply a loadout to write them.",
+      updatedAt: null
+    };
+  }
+  const edited = total(coverage.loadout);
+  const recorded = total(coverage.native);
+  if (edited === 0 && recorded === 0) {
+    return {
+      id: "equipment",
+      label: "Slot assignments",
+      condition: "UNKNOWN",
+      code: "W_STATUS_MISSING",
+      message: "No slot assignments written yet",
+      action: "Pick a skin for a slot and press Apply to CS2.",
+      updatedAt: null
+    };
+  }
+  const message = `Loadout ${edited} (CT ${coverage.loadout.CT} / T ${coverage.loadout.T}) \xB7 native map ${recorded} (CT ${coverage.native.CT} / T ${coverage.native.T})`;
+  if (edited > 0 && recorded === 0) {
+    return {
+      id: "equipment",
+      label: "Slot assignments",
+      condition: "DEGRADED",
+      code: "W_OPTIONAL_FEATURE_UNAVAILABLE",
+      message,
+      action: "The native map is empty, so saved-slot fallback has nothing to restore. Open CS2 with the DLL and press Apply again.",
+      updatedAt: new Date(nowMs).toISOString()
+    };
+  }
+  return {
+    id: "equipment",
+    label: "Slot assignments",
+    condition: "READY",
+    code: "OK",
+    message,
+    action: "No action required.",
+    updatedAt: new Date(nowMs).toISOString()
   };
 }
 
@@ -38834,6 +39175,7 @@ var EQUIPMENT_FILE = path5.join(DATA_DIRECTORY, "armory-equipment.json");
 var equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE);
 var ARMORY_INVENTORY_FILE = path5.join(DATA_DIRECTORY, "armory-inventory.json");
 var MODE_FILE = path5.join(DATA_DIRECTORY, "runtime-mode.json");
+var FEATURES_FILE = path5.join(DATA_DIRECTORY, "n1ssan-features.json");
 var LOADOUT_FILE = path5.join(DATA_DIRECTORY, "loadout-profiles.json");
 var loadoutStore = new LoadoutProfilesStore(LOADOUT_FILE);
 var ATTACHMENTS_FILE = path5.join(DATA_DIRECTORY, "armory-detected-attachments.json");
@@ -38912,17 +39254,25 @@ async function writeArmoryInventory() {
       reason: "items could not be resolved; previous inventory kept"
     };
   }
-  const temporaryPath = `${ARMORY_INVENTORY_FILE}.tmp`;
-  await writeFile5(temporaryPath, `${JSON.stringify(projection.document, null, 2)}
-`, "utf8");
-  await rename5(temporaryPath, ARMORY_INVENTORY_FILE);
+  const contents = `${JSON.stringify(projection.document, null, 2)}
+`;
+  let previous = "";
+  try {
+    previous = await readFile6(ARMORY_INVENTORY_FILE, "utf8");
+  } catch {
+  }
+  if (previous !== contents) {
+    const temporaryPath = `${ARMORY_INVENTORY_FILE}.tmp`;
+    await writeFile5(temporaryPath, contents, "utf8");
+    await rename5(temporaryPath, ARMORY_INVENTORY_FILE);
+  }
   return {
     written: true,
     itemCount: projection.document.items.length,
     skipped: projection.skipped.length,
     skippedItems: projection.skipped,
     path: ARMORY_INVENTORY_FILE,
-    reason: "written"
+    reason: previous === contents ? "unchanged" : "written"
   };
 }
 async function projectInventoryOrReport() {
@@ -38943,6 +39293,28 @@ async function writeRuntimeMode(mode) {
   await writeFile5(temporaryPath, `${JSON.stringify(document, null, 2)}
 `, "utf8");
   await rename5(temporaryPath, MODE_FILE);
+}
+var DEFAULT_FEATURES = { autoAcceptMatch: false, fpsCounter: false };
+async function readFeatures() {
+  try {
+    const parsed = JSON.parse(await readFile6(FEATURES_FILE, "utf8"));
+    if (parsed && typeof parsed === "object") {
+      const record = parsed;
+      return {
+        autoAcceptMatch: record.autoAcceptMatch === true,
+        fpsCounter: record.fpsCounter === true
+      };
+    }
+  } catch {
+  }
+  return DEFAULT_FEATURES;
+}
+async function writeFeatures(features) {
+  const temporaryPath = `${FEATURES_FILE}.tmp`;
+  const document = { ...features, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  await writeFile5(temporaryPath, `${JSON.stringify(document, null, 2)}
+`, "utf8");
+  await rename5(temporaryPath, FEATURES_FILE);
 }
 async function readRuntimeMode() {
   try {
@@ -39269,6 +39641,36 @@ app.get("/armory/events", (req, res) => {
 app.get("/armory", (_req, res) => {
   res.json({ data: armoryStore.read() });
 });
+app.get("/armory/history", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ data: armoryStore.history() });
+});
+app.post("/armory/revert", async (req, res) => {
+  const revision = isObject(req.body) ? req.body.revision : void 0;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+    res.status(400).json({
+      error: {
+        code: "VALIDATION_FAILED",
+        message: "Invalid revision",
+        details: ["revision: expected a non-negative integer"]
+      }
+    });
+    return;
+  }
+  try {
+    const data = await armoryStore.revert(revision);
+    await projectInventoryOrReport();
+    publishArmoryEvent("inventory-updated", { revision: data.revision });
+    res.json({ data });
+  } catch (error) {
+    if (error instanceof ArmoryValidationError) {
+      res.status(400).json({ error: { code: "VALIDATION_FAILED", message: error.message, details: error.details } });
+      return;
+    }
+    console.error("Failed to revert the Armory inventory:", error);
+    res.status(500).json({ error: { code: "STORAGE_FAILURE", message: "Inventory could not be restored" } });
+  }
+});
 app.get("/armory/equipment", (_req, res) => {
   const armory = armoryStore.read();
   const data = equipmentStore.read(armory);
@@ -39367,6 +39769,33 @@ app.post("/armory/apply", async (_req, res) => {
     res.status(500).json({
       error: { code: "STORAGE_FAILURE", message: "Armory inventory could not be applied", details: [] }
     });
+  }
+});
+app.get("/features", async (_req, res) => {
+  res.status(200).json({ data: await readFeatures() });
+});
+app.post("/features", async (req, res) => {
+  if (!isObject(req.body)) {
+    res.status(400).json({ error: { code: "VALIDATION_FAILED", message: "Expected a JSON object", details: [] } });
+    return;
+  }
+  const autoAcceptMatch = req.body.autoAcceptMatch;
+  const fpsCounter = req.body.fpsCounter;
+  if (autoAcceptMatch !== void 0 && typeof autoAcceptMatch !== "boolean" || fpsCounter !== void 0 && typeof fpsCounter !== "boolean") {
+    res.status(400).json({ error: { code: "VALIDATION_FAILED", message: "Feature toggles must be booleans", details: [] } });
+    return;
+  }
+  try {
+    const current = await readFeatures();
+    const next = {
+      autoAcceptMatch: typeof autoAcceptMatch === "boolean" ? autoAcceptMatch : current.autoAcceptMatch,
+      fpsCounter: typeof fpsCounter === "boolean" ? fpsCounter : current.fpsCounter
+    };
+    await writeFeatures(next);
+    res.status(200).json({ data: next });
+  } catch (error) {
+    console.error("Failed to save extra features:", error);
+    res.status(500).json({ error: { code: "STORAGE_FAILURE", message: "Extra features could not be saved" } });
   }
 });
 app.post("/runtime-mode/reset", async (_req, res) => {
@@ -39484,11 +39913,36 @@ app.get("/session/active", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ active: hasActiveBrowserSession(), sessions: browserSessions.size });
 });
+async function readEquipmentCoverage() {
+  const counts = (assignments) => {
+    const result = { T: 0, CT: 0 };
+    for (const assignment of assignments) {
+      if (assignment.team === "T") result.T += 1;
+      else if (assignment.team === "CT") result.CT += 1;
+    }
+    return result;
+  };
+  const armoryDocument = armoryStore.read();
+  const loadout = counts(equipmentStore.read(armoryDocument).assignments);
+  let native = { T: 0, CT: 0 };
+  try {
+    const raw = await readFile6(path5.join(DATA_DIRECTORY, "armory-native-equipment.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    for (const profile of parsed.profiles ?? []) {
+      const profileCounts = counts(profile.assignments ?? []);
+      if (profileCounts.T + profileCounts.CT > native.T + native.CT) native = profileCounts;
+    }
+  } catch {
+  }
+  return { loadout, native };
+}
 app.get("/diagnostics", async (_req, res) => {
   const status = readLatestDllStatus();
   const document = buildDiagnostics({
     dll: status?.record ?? null,
     injectorOutcome: readInjectorOutcome(),
+    armory: readArmoryStatus(),
+    equipment: await readEquipmentCoverage(),
     bridge: {
       online: true,
       runtimeMode: await readRuntimeMode() ?? "unknown",

@@ -17,11 +17,47 @@ export type DiagnosticSource = {
   updatedAt: string | null
 }
 
+export type ArmorySlotStatus = {
+  team: string
+  slot: string
+  definition: number
+  state: string
+  changes: number
+  detail: string
+}
+
+export type ArmoryOffsetsReport = {
+  checked: number
+  applied: number
+  unresolved: number
+  coreTrusted: boolean
+  spawnTime: boolean
+}
+
+export type ArmoryStatusDocument = {
+  protocol: number
+  generatedAt: string
+  processId: number
+  buildId: string
+  slots: ArmorySlotStatus[]
+  counters: {
+    restores: number
+    restoreTimeouts: number
+    attachReadbackFailures: number
+    skippedEntities: number
+    // Slots that lost their Armory item mid-match and were re-applied.
+    drift: number
+  }
+  offsets?: ArmoryOffsetsReport | null
+}
+
 export type DiagnosticsDocument = {
   protocol: number
   generatedAt: string
   condition: DiagnosticCondition
   sources: DiagnosticSource[]
+  // Present when the DLL published status/armory-<pid>.json for this session.
+  armory?: ArmoryStatusDocument | null
 }
 
 export function isDiagnosticsDocument(value: unknown): value is DiagnosticsDocument {

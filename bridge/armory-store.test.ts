@@ -13,6 +13,7 @@ import path from 'node:path'
 import {
   ArmoryRevisionConflictError,
   ArmoryStore,
+  ArmoryValidationError,
 } from './armory-store.ts'
 
 import type { ArmoryDocument } from '../src/armory/contracts.ts'
@@ -140,6 +141,40 @@ test('successfully writes new inventory after backup recovery', async (t) => {
 
   const persisted = JSON.parse(await readFile(fixture.filePath, 'utf8'))
   assert.deepEqual(persisted, saved)
+})
+
+test('keeps the last revisions and restores one as a new revision', async (t) => {
+  const fixture = await createTestDirectory()
+  t.after(fixture.cleanup)
+
+  const store = new ArmoryStore(fixture.filePath)
+  await store.initialize()
+
+  const first = store.read()
+  first.profiles[0].name = 'Before the mistake'
+  const saved = await store.replace(0, first)
+
+  const second = { ...saved, profiles: [{ ...saved.profiles[0], name: 'After the mistake' }] }
+  const broken = await store.replace(saved.revision, second)
+
+  const history = store.history()
+  assert.equal(history.length, 2)
+  assert.deepEqual(history.map(entry => entry.revision), [1, 0])
+
+  const restored = await store.revert(1)
+  assert.equal(restored.profiles[0].name, 'Before the mistake')
+  assert.equal(restored.revision, broken.revision + 1)
+
+  const persisted = JSON.parse(await readFile(fixture.filePath, 'utf8'))
+  assert.equal(persisted.profiles[0].name, 'Before the mistake')
+  assert.equal(persisted.revision, 3)
+
+  await assert.rejects(
+    store.revert(999),
+    (error: unknown) =>
+      error instanceof ArmoryValidationError &&
+      error.details.some(detail => detail.includes('not kept')),
+  )
 })
 
 test('allows only one concurrent write using the same revision', async (t) => {

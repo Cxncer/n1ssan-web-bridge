@@ -1,0 +1,17 @@
+# n1ssan diagnostic session
+# Trimmed from a real session: the shapes are the ones the DLL writes, the
+# counters are reduced so the expectations below stay readable.
+Session started (Cambodia, UTC+7): 2026-11-13 19:02:11
+[build] armory-obsidian-3.0
+[off] schema fields: 28 checked, 28 applied by name, 3 corrected, 0 unresolved (core unresolved=0, trusted=1)
+[native-equipment] loaded 5 profile maps
+[native-equipment] restoring 29 assignments for profile profile-1794212971774-3rcb
+[native-equipment] restored CT/melee instance=item-1794284779726-4755y
+[native-equipment] restored CT/secondary0 instance=item-1794284904958-3swvm
+[native-equipment] restore complete: equipped=29 skipped=0
+[armory-apply] native-loadout live weapon def=61 team=CT paintKit=1377 (native item instance 9A31684ADC54CDF3)
+[armory-apply] saved-slot live weapon def=61 team=CT paintKit=1377 (saved armory selection secondary0 instance 977419D49C3842F0)
+[attach] item 9E8DEFBB517ADFE2 did not read back its saved attachments: stickers=0 charm=none; retrying
+[attach] item 9E8DEFBB517ADFE2 read its attachments back after retry
+[reconcile] a painted slot lost its item; forcing an apply pass
+[session-digest] slots=28 painted=28 drift=1 restores=2 timeouts=0 readback=0 skipped=5 offsetsUnresolved=0 build=armory-obsidian-3.0

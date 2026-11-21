@@ -29,7 +29,7 @@ import {
   type LoadoutSelectionSnapshot,
 } from '../src/armory/runtime-config.ts'
 import type { CatalogueSourceRecord } from '../src/armory/catalogue-identity.ts'
-import { buildDiagnostics, readInjectorOutcome, readLatestDllStatus } from './diagnostics.ts'
+import { buildDiagnostics, readArmoryStatus, readInjectorOutcome, readLatestDllStatus } from './diagnostics.ts'
 
 const app = express()
 
@@ -220,9 +220,24 @@ async function writeArmoryInventory(): Promise<InventoryWriteResult> {
     }
   }
 
-  const temporaryPath = `${ARMORY_INVENTORY_FILE}.tmp`
-  await writeFile(temporaryPath, `${JSON.stringify(projection.document, null, 2)}\n`, 'utf8')
-  await rename(temporaryPath, ARMORY_INVENTORY_FILE)
+  const contents = `${JSON.stringify(projection.document, null, 2)}\n`
+
+  // A projection runs after every Armory read and every attachment merge.
+  // Rewriting a byte-identical document still changes its timestamp, and the
+  // native watcher then re-adopts it - removing and re-creating every sticker
+  // and charm, which is the flickering attachments and the inventory stutter.
+  let previous = ''
+  try {
+    previous = await readFile(ARMORY_INVENTORY_FILE, 'utf8')
+  } catch {
+    // No previous document yet.
+  }
+
+  if (previous !== contents) {
+    const temporaryPath = `${ARMORY_INVENTORY_FILE}.tmp`
+    await writeFile(temporaryPath, contents, 'utf8')
+    await rename(temporaryPath, ARMORY_INVENTORY_FILE)
+  }
 
   return {
     written: true,
@@ -230,7 +245,7 @@ async function writeArmoryInventory(): Promise<InventoryWriteResult> {
     skipped: projection.skipped.length,
     skippedItems: projection.skipped,
     path: ARMORY_INVENTORY_FILE,
-    reason: 'written',
+    reason: previous === contents ? 'unchanged' : 'written',
   }
 }
 
@@ -819,6 +834,39 @@ app.get('/armory', (_req: Request, res: Response) => {
   res.json({ data: armoryStore.read() })
 })
 
+app.get('/armory/history', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ data: armoryStore.history() })
+})
+
+app.post('/armory/revert', async (req: Request, res: Response) => {
+  const revision = isObject(req.body) ? req.body.revision : undefined
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+    res.status(400).json({
+      error: {
+        code: 'VALIDATION_FAILED',
+        message: 'Invalid revision',
+        details: ['revision: expected a non-negative integer'],
+      },
+    })
+    return
+  }
+
+  try {
+    const data = await armoryStore.revert(revision)
+    await projectInventoryOrReport()
+    publishArmoryEvent('inventory-updated', { revision: data.revision })
+    res.json({ data })
+  } catch (error) {
+    if (error instanceof ArmoryValidationError) {
+      res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: error.message, details: error.details } })
+      return
+    }
+    console.error('Failed to revert the Armory inventory:', error)
+    res.status(500).json({ error: { code: 'STORAGE_FAILURE', message: 'Inventory could not be restored' } })
+  }
+})
+
 app.get('/armory/equipment', (_req: Request, res: Response) => {
   const armory = armoryStore.read()
   const data = equipmentStore.read(armory)
@@ -1120,11 +1168,44 @@ app.get('/session/active', (_req: Request, res: Response) => {
 
 // Consolidated diagnostics: DLL status record + Bridge state + loader outcome,
 // classified with the shared failure taxonomy (failure-taxonomy.md).
+// Coverage only: the Loadout names weapons by target and the DLL names native
+// slots, so counting each team is the honest comparison between the two files.
+async function readEquipmentCoverage() {
+  const counts = (assignments: { team?: string }[]) => {
+    const result = { T: 0, CT: 0 }
+    for (const assignment of assignments) {
+      if (assignment.team === 'T') result.T += 1
+      else if (assignment.team === 'CT') result.CT += 1
+    }
+    return result
+  }
+
+  const armoryDocument = armoryStore.read()
+  const loadout = counts(equipmentStore.read(armoryDocument).assignments)
+
+  let native = { T: 0, CT: 0 }
+  try {
+    const raw = await readFile(path.join(DATA_DIRECTORY, 'armory-native-equipment.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { profiles?: { assignments?: { team?: string }[] }[] }
+    for (const profile of parsed.profiles ?? []) {
+      const profileCounts = counts(profile.assignments ?? [])
+      // The file holds one map per Armory profile; report the fullest one.
+      if (profileCounts.T + profileCounts.CT > native.T + native.CT) native = profileCounts
+    }
+  } catch {
+    // The DLL writes this file; it does not exist until a session publishes it.
+  }
+
+  return { loadout, native }
+}
+
 app.get('/diagnostics', async (_req: Request, res: Response) => {
   const status = readLatestDllStatus()
   const document = buildDiagnostics({
     dll: status?.record ?? null,
     injectorOutcome: readInjectorOutcome(),
+    armory: readArmoryStatus(),
+    equipment: await readEquipmentCoverage(),
     bridge: {
       online: true,
       runtimeMode: (await readRuntimeMode()) ?? 'unknown',
