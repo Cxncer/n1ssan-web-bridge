@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
-export type FilterTab = 'stickers' | 'slab' | 'skins';
+export type FilterTab = 'stickers' | 'slab' | 'skins' | 'graffiti' | 'music';
 
 /** One section of the panel: a category and the values it can filter on. */
 export type FilterFacet = { id: string; title: string; options: { id: string; label: string }[] };
@@ -24,6 +24,12 @@ export function StickerFilter({ activeTab, facets, onFilterChange }: FilterProps
 
   const [selectedSkinFilters, setSelectedSkinFilters] = useState<Record<string, string[]>>({});
 
+  // Graffiti and music kits are stacked catalogues of their own, so their
+  // filters are kept apart from the sticker ones (a graffiti has a tint a
+  // sticker has no value for, and a shared state would filter everything out).
+  const [selectedGraffitiFilters, setSelectedGraffitiFilters] = useState<Record<string, string[]>>({});
+  const [selectedMusicFilters, setSelectedMusicFilters] = useState<Record<string, string[]>>({});
+
   // Accordion states per view
   const [expandedStickers, setExpandedStickers] = useState<Record<string, boolean>>({});
   const [expandedSkins, setExpandedSkins] = useState<Record<string, boolean>>({});
@@ -44,12 +50,18 @@ export function StickerFilter({ activeTab, facets, onFilterChange }: FilterProps
       ? selectedSkinFilters
       : activeTab === 'slab'
         ? selectedSlabFilters
-        : selectedStickerFilters;
+        : activeTab === 'graffiti'
+          ? selectedGraffitiFilters
+          : activeTab === 'music'
+            ? selectedMusicFilters
+            : selectedStickerFilters;
 
   // --- TOGGLE HANDLERS ---
   const setFiltersForTab = (next: Record<string, string[]>) => {
     if (activeTab === 'slab') setSelectedSlabFilters(next);
     else if (activeTab === 'stickers') setSelectedStickerFilters(next);
+    else if (activeTab === 'graffiti') setSelectedGraffitiFilters(next);
+    else if (activeTab === 'music') setSelectedMusicFilters(next);
     else setSelectedSkinFilters(next);
     onFilterChange?.(next);
   };
@@ -76,7 +88,11 @@ export function StickerFilter({ activeTab, facets, onFilterChange }: FilterProps
         ? selectedSkinFilters
         : activeTab === 'slab'
           ? selectedSlabFilters
-          : selectedStickerFilters,
+          : activeTab === 'graffiti'
+            ? selectedGraffitiFilters
+            : activeTab === 'music'
+              ? selectedMusicFilters
+              : selectedStickerFilters,
     );
   }, [activeTab]);
 

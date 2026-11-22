@@ -1,0 +1,123 @@
+/* n1ssan-web-bridge / src/shared/components/LoadingPill.css
+   The workspace's loading state: the game's FPS capsule, centred on a dimmed
+   backdrop, with one band of purple light running around its rim.
+
+   The light is a conic gradient whose angle is animated. `@property` is what
+   makes that angle interpolate; where it is unsupported the conic gradient is
+   still drawn, it just stands still, and the pill stays fully readable. */
+
+@property --n1-run-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.n1-loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: radial-gradient(ellipse at 50% 45%, rgba(22, 10, 38, 0.74) 0%, rgba(5, 2, 10, 0.9) 72%);
+  -webkit-backdrop-filter: blur(7px) saturate(0.8);
+  backdrop-filter: blur(7px) saturate(0.8);
+  animation: n1-loading-in 240ms ease-out both;
+}
+
+.n1-loading-pill {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 196px;
+  height: 62px;
+  padding: 0 34px;
+  border-radius: 999px;
+  color: #ffffff;
+  background:
+    radial-gradient(120% 170% at 34% 58%, rgba(150, 104, 255, 0.46) 0%, rgba(62, 28, 116, 0.34) 44%, rgba(14, 7, 26, 0.78) 100%);
+  box-shadow:
+    0 0 0 1px rgba(176, 138, 255, 0.34),
+    0 0 30px rgba(124, 74, 255, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -18px 30px rgba(10, 4, 22, 0.5);
+}
+
+/* The rim itself: a 2px band of the pill's border box, with the inside masked
+   out so only the ring is painted. */
+.n1-loading-pill::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: conic-gradient(
+    from var(--n1-run-angle),
+    rgba(163, 124, 255, 0) 0turn,
+    rgba(163, 124, 255, 0) 0.58turn,
+    #8b5cf6 0.72turn,
+    #f1e9ff 0.81turn,
+    #a855f7 0.9turn,
+    rgba(163, 124, 255, 0) 1turn
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 7px rgba(139, 92, 246, 0.8));
+  animation: n1-loading-run 2.7s linear infinite;
+  pointer-events: none;
+}
+
+/* The glow the running light throws, breathing slightly behind the pill. */
+.n1-loading-pill::after {
+  content: '';
+  position: absolute;
+  inset: -16px;
+  z-index: -1;
+  border-radius: 999px;
+  background: radial-gradient(58% 120% at 50% 50%, rgba(139, 92, 246, 0.34), rgba(139, 92, 246, 0) 72%);
+  filter: blur(10px);
+  animation: n1-loading-breathe 2.7s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.n1-loading-text {
+  font: 600 15px/1 'Barlow', sans-serif;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 10px rgba(168, 130, 255, 0.55);
+}
+
+@keyframes n1-loading-run {
+  to {
+    --n1-run-angle: 360deg;
+  }
+}
+
+@keyframes n1-loading-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes n1-loading-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n1-loading-pill::before,
+  .n1-loading-pill::after {
+    animation: none;
+  }
+}

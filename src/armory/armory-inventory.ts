@@ -26,8 +26,14 @@ export type ArmoryInventoryItem = {
   quality: number
   rarity: number
   customName: string | null
-  kind: 'skin' | 'sticker' | 'charm'
+  kind: 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit'
   stickerKit?: number
+  /** CS2 "music id" attribute of a music kit item. */
+  musicKit?: number
+  /** "sprays remaining" of an unsealed graffiti. */
+  spraysRemaining?: number
+  /** "spray tint id" (1-19) of a tinted graffiti; absent for a plain pattern. */
+  sprayTint?: number
   keychain?: number
   keychainSeed?: number
   /** A Sticker Slab's sealed sticker; the charm is invisible without it. */
@@ -86,6 +92,22 @@ const RARITY_NUMBER: Record<string, number> = {
 // lives in the "sticker slot 0 id" / "keychain slot 0 id" attributes.
 const DEF_STICKER = 1209
 const DEF_KEYCHAIN = 1355
+// Graffiti and music kits the Armory imports. Their kit id travels in
+// "sticker slot 0 id" / "music id", exactly how Lootline writes them: the
+// definition is the item type, the attribute is which pattern or anthem it is.
+//
+// Graffiti is projected UNSEALED (1349), not as the sealed 1348 a case gives
+// out. Unsealing is a Game Coordinator action, so a locally injected sealed
+// graffiti can never be opened - CS2 also only equips an unsealed one into its
+// "spray0" slot. Lootline does the same: its unsealed drop is DEF_SPRAY_PAINT.
+//
+// Its identity is the pattern kit in "sticker slot 0 id" plus, for a tinted
+// pattern, the colour in "spray tint id": CS2 builds the card's image from kit
+// and tint, so a tinted graffiti without the tint lists with no preview.
+const DEF_SPRAY_PAINT = 1349
+const DEF_MUSIC_KIT = 1314
+// The charges CS2 gives a freshly unsealed graffiti.
+const SPRAY_CHARGES = 50
 
 /** Catalogue index keyed by canonical Armory definition ID. */
 export function buildArmoryCatalogue(
@@ -134,11 +156,33 @@ export function slabFromDefinitionId(definitionId: string): { sealedStickerKit: 
   return Number.isSafeInteger(sealedStickerKit) && sealedStickerKit > 0 ? { sealedStickerKit } : null
 }
 
+/**
+ * A graffiti's pattern kit and colour variant from a canonical definition id.
+ * ByMykel's graffiti ids are "graffiti-<pattern kit>" for a plain pattern and
+ * "graffiti-<pattern kit>_<tint>" for one of the 19 colour variants, and that
+ * tint number is exactly CS2's "spray tint id".
+ */
+export function graffitiFromDefinitionId(
+  definitionId: string,
+): { kit: number; tint: number } | null {
+  const tail = definitionId.slice(definitionId.lastIndexOf(':') + 1)
+  if (!tail) return null
+
+  const match = /^graffiti-(\d+)(?:_(\d+))?$/i.exec(decodeURIComponent(tail))
+  if (!match) return null
+
+  const kit = Number(match[1])
+  if (!Number.isSafeInteger(kit) || kit <= 0) return null
+
+  const tint = match[2] ? Number(match[2]) : 0
+  return { kit, tint: Number.isSafeInteger(tint) && tint > 0 ? tint : 0 }
+}
+
 export function kitFromDefinitionId(definitionId: string): number | null {
   const tail = definitionId.slice(definitionId.lastIndexOf(':') + 1)
   if (!tail) return null
 
-  const match = /(?:sticker|charm|keychain)-?(\d+)$/i.exec(decodeURIComponent(tail))
+  const match = /(?:sticker|charm|keychain|graffiti|music[-_ ]?kit)-?(\d+)$/i.exec(decodeURIComponent(tail))
   if (!match) return null
 
   const kit = Number(match[1])
@@ -206,6 +250,57 @@ export function projectArmoryInventory(
     }
 
     const entry = catalogue.get(instance.definitionId)
+
+    // Graffiti and music kits are stocked like stickers: one game item per
+    // unit. The Armory catalogue for them lives in the browser, so the kit id
+    // is read back out of the canonical instance id when the Bridge has no
+    // catalogue entry of its own.
+    if (instance.kind === 'graffiti' || instance.kind === 'music_kit') {
+      // A tinted graffiti's id carries its colour too; the kit id is resolved
+      // the same way for both, the tint only makes the card match the pattern.
+      const spray = instance.kind === 'graffiti'
+        ? graffitiFromDefinitionId(instance.definitionId)
+        : null
+
+      const kit = (instance.kind === 'graffiti'
+        ? entry?.definition.stickerKitId ?? spray?.kit
+        : entry?.definition.musicKitId) ?? kitFromDefinitionId(instance.definitionId)
+
+      if (!kit) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: instance.kind === 'graffiti'
+            ? 'no graffiti kit ID could be resolved'
+            : 'no music kit ID could be resolved',
+        })
+        continue
+      }
+
+      for (let copy = 0; copy < copies; ++copy) {
+        items.push({
+          instanceId: copies > 1 ? `${instance.id}#${copy}` : instance.id,
+          definitionId: instance.definitionId,
+          definitionIndex: instance.kind === 'graffiti' ? DEF_SPRAY_PAINT : DEF_MUSIC_KIT,
+          paintKit: 0,
+          float: 0.001,
+          seed: 0,
+          statTrak: false,
+          quality: 4,
+          rarity: rarityNumber(entry?.definition.rarity ?? null),
+          customName: null,
+          kind: instance.kind,
+          ...(instance.kind === 'graffiti'
+            ? {
+              stickerKit: kit,
+              spraysRemaining: SPRAY_CHARGES,
+              ...(spray && spray.tint > 0 ? { sprayTint: spray.tint } : {}),
+            }
+            : { musicKit: kit }),
+        })
+      }
+      continue
+    }
 
     if (instance.kind === 'sticker' || instance.kind === 'charm') {
       // Sticker and charm catalogues live in the browser and never reach the

@@ -4,7 +4,7 @@
 import skinData from '../../skins.json'
 import knifeData from './knife-skins.json'
 
-export type ItemKind = 'skin' | 'sticker' | 'charm'
+export type ItemKind = 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit'
 
 export type Skin = {
   id: number | string
@@ -26,6 +26,8 @@ export type Skin = {
   gameDefinitionId?: number | null
   stickerKitId?: number | null
   keychainId?: number | null
+  // CS2 "music id" of a music kit; its item definition is 1314.
+  musicKitId?: number | null
   // A Sticker Slab seals exactly one sticker; CS2 draws the slab from it.
   sealedStickerKit?: number | null
   // The values the filter panel offers for this item, keyed by category
@@ -60,6 +62,8 @@ export const getCategory = (skin: Skin) => {
   const weapon = (skin.weapon || '').toLowerCase()
   if (type.includes('sticker slab')) return 'Charms'
   if (type.includes('sticker')) return 'Stickers'
+  if (type.includes('graffiti') || type.includes('spray')) return 'Graffiti'
+  if (type.includes('music kit')) return 'Music Kits'
   if (type.includes('charm') || type.includes('keychain')) return 'Charms'
   if (type.includes('glove') || weapon.includes('glove')) return 'Gloves'
   if (type.includes('knife') || type.includes('kniv') || type.includes('melee') || weapon.includes('knife') || weapon.includes('karambit') || weapon.includes('bayonet') || weapon.includes('dagger')) return 'Knives'

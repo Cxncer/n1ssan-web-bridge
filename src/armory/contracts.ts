@@ -8,13 +8,15 @@
 
 export const ARMORY_SCHEMA_VERSION = 1 as const
 
-export type ArmoryItemKind = 'skin' | 'sticker' | 'charm'
+export type ArmoryItemKind = 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit'
 
 export type CatalogueSource =
   | 'n1ssan-skins'
   | 'n1ssan-knives'
   | 'bymykel-stickers'
   | 'bymykel-keychains'
+  | 'bymykel-graffiti'
+  | 'bymykel-music-kits'
   | 'external'
 
 export type SkinCustomization = {
@@ -53,6 +55,8 @@ export type CatalogueDefinition = {
   stickerKitId: number | null
   /** Lootline ItemSchema keychain ID; independent charm catalogue entry. */
   keychainId: number | null
+  /** CS2 "music id" attribute of a music kit item. */
+  musicKitId: number | null
   /** The sticker sealed inside a Sticker Slab. */
   sealedStickerKit: number | null
   minFloat: number | null
@@ -179,7 +183,8 @@ const isIsoDate = (value: unknown): value is string =>
   /^\d{4}-\d{2}-\d{2}T/.test(value)
 
 const isItemKind = (value: unknown): value is ArmoryItemKind =>
-  value === 'skin' || value === 'sticker' || value === 'charm'
+  value === 'skin' || value === 'sticker' || value === 'charm' ||
+  value === 'graffiti' || value === 'music_kit'
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)

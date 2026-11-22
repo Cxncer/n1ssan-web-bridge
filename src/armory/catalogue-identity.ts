@@ -28,6 +28,8 @@ export type CatalogueSourceRecord = {
   def_index?: number | string | null
   // A Sticker Slab seals exactly one sticker; its catalogue entry names the kit.
   sealedStickerKit?: number | null
+  // CS2 "music id" of a music kit catalogue entry.
+  musicKitId?: number | null
   source?: CatalogueSource
 }
 
@@ -37,6 +39,8 @@ const catalogueSources = new Set<CatalogueSource>([
   'n1ssan-knives',
   'bymykel-stickers',
   'bymykel-keychains',
+  'bymykel-graffiti',
+  'bymykel-music-kits',
   'external',
 ])
 
@@ -66,6 +70,8 @@ function parseCanonicalDefinitionId(
 function inferSource(kind: ArmoryItemKind, sourceId: string): CatalogueSource {
   if (kind === 'sticker') return 'bymykel-stickers'
   if (kind === 'charm') return 'bymykel-keychains'
+  if (kind === 'graffiti') return 'bymykel-graffiti'
+  if (kind === 'music_kit') return 'bymykel-music-kits'
   if (/^skin-[a-z0-9-]+$/i.test(sourceId)) return 'n1ssan-knives'
   if (/^\d+$/.test(sourceId)) return 'n1ssan-skins'
   return 'external'
@@ -158,11 +164,15 @@ export function toCatalogueDefinition(record: CatalogueSourceRecord): CatalogueD
     // skins.json.paintKit and knife-skins.json.paintIndex are paint-kit identifiers.
     paintKitId: positiveInteger(rawPaintKit),
     // ByMykel def_index is the CS2 sticker-kit / keychain definition index in these feeds.
-    stickerKitId: positiveInteger(record.stickerKitId ?? (kind === 'sticker' ? record.def_index : null)),
+    // Graffiti carry the spray pattern in the same "sticker slot 0 id" the
+    // sticker feed uses, so its def_index is the kit id as well.
+    stickerKitId: positiveInteger(record.stickerKitId ??
+      (kind === 'sticker' || kind === 'graffiti' ? record.def_index : null)),
     keychainId: slabSealedKit > 0
       ? SLAB_KEYCHAIN_ID
       : positiveInteger(record.keychainId ?? (kind === 'charm' ? record.def_index : null)),
     sealedStickerKit: slabSealedKit > 0 ? slabSealedKit : positiveInteger(record.sealedStickerKit),
+    musicKitId: positiveInteger(record.musicKitId ?? (kind === 'music_kit' ? record.def_index : null)),
     minFloat: typeof record.minFloat === 'number' ? record.minFloat : null,
     maxFloat: typeof record.maxFloat === 'number' ? record.maxFloat : null,
     phase: record.phase ?? null,

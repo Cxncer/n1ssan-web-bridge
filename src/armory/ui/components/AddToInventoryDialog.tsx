@@ -35,11 +35,13 @@ const FACET_TITLES: Record<string, string> = {
   collection: 'Collections',
   type: 'Type',
   effect: 'Effect',
+  // A graffiti's colour variant (the 19 items_game spray tints).
+  tint: 'Tint',
   tournament: 'Tournament',
   phase: 'Phase',
 }
 
-const FACET_ORDER = ['rarity', 'crate', 'collection', 'type', 'effect', 'tournament', 'phase']
+const FACET_ORDER = ['rarity', 'crate', 'collection', 'type', 'effect', 'tint', 'tournament', 'phase']
 
 type TabId = ItemKind | 'slab'
 type Tab = { id: TabId; label: string }
@@ -49,6 +51,8 @@ type Tab = { id: TabId; label: string }
 const cardLabel = (skin: Skin) => {
   if ((skin.sealedStickerKit ?? 0) > 0) return 'Sticker Slab'
   if (skin.kind === 'sticker' && skin.variant && skin.variant !== 'Other') return skin.variant
+  if (skin.kind === 'graffiti') return 'Graffiti'
+  if (skin.kind === 'music_kit') return 'Music Kit'
   return getCategory(skin)
 }
 
@@ -57,6 +61,8 @@ const TABS: readonly Tab[] = [
   { id: 'sticker', label: 'Stickers' },
   { id: 'slab', label: 'Sticker Slab' },
   { id: 'charm', label: 'Charms' },
+  { id: 'graffiti', label: 'Graffiti' },
+  { id: 'music_kit', label: 'Music Kits' },
 ]
 
 export type AddToInventoryDialogProps = {
@@ -274,14 +280,26 @@ export default function AddToInventoryDialog({
 
   const loading = category === 'slab' ? slabLoading : specialLoading
   const error = category === 'slab' ? slabError : specialError
-  const filterTab: FilterTab = category === 'skin' ? 'skins' : category === 'slab' ? 'slab' : 'stickers'
+  const filterTab: FilterTab = category === 'skin'
+    ? 'skins'
+    : category === 'slab'
+      ? 'slab'
+      : category === 'graffiti'
+        ? 'graffiti'
+        : category === 'music_kit'
+          ? 'music'
+          : 'stickers'
 
   const placeholder = category !== 'skin'
     ? category === 'sticker'
       ? 'Search stickers, teams, tournaments...'
       : category === 'slab'
         ? 'Search sticker slabs, teams, tournaments...'
-        : 'Search charms...'
+        : category === 'graffiti'
+          ? 'Search graffiti patterns, crates...'
+          : category === 'music_kit'
+            ? 'Search music kits...'
+            : 'Search charms...'
     : pickerLevel === 'root'
       ? 'Search weapons...'
       : pickerLevel === 'models'
@@ -294,6 +312,14 @@ export default function AddToInventoryDialog({
 
     return specialItems.filter(item => item.kind === id).length
   }
+
+  const loadingLabel = category === 'slab'
+    ? 'sticker slab'
+    : category === 'music_kit'
+      ? 'music kit'
+      : category === 'graffiti'
+        ? 'graffiti'
+        : category
 
   const grid = (items: Skin[]) => (
     <div className="ob-add-skin-grid">
@@ -397,7 +423,7 @@ export default function AddToInventoryDialog({
             ? grid(page)
             : <div className="catalogue-state">No finishes found for {skinWeapon}.</div>)}
         </> : loading
-          ? <div className="catalogue-state">Loading {category === 'slab' ? 'sticker slab' : category} catalogue…</div>
+          ? <div className="catalogue-state">Loading {loadingLabel} catalogue…</div>
           : error && !page.length
             ? <div className="catalogue-state">{error}</div>
             : page.length
