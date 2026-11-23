@@ -92,6 +92,10 @@ const EQUIPMENT_FILE = path.join(DATA_DIRECTORY, 'armory-equipment.json')
 const equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE)
 const ARMORY_INVENTORY_FILE = path.join(DATA_DIRECTORY, 'armory-inventory.json')
 const MODE_FILE = path.join(DATA_DIRECTORY, 'runtime-mode.json')
+// Written when the user presses Initiate in the Armory. The native overlay shows
+// its loading pill over CS2's main menu until this file names a newer id than the
+// one present when the DLL was injected.
+const INITIATE_FILE = path.join(DATA_DIRECTORY, 'n1ssan-armory-initiate.json')
 // Extra feature toggles. The native runtime watches this file, so a toggle in
 // the Armory reaches the running game without re-injecting the DLL.
 const FEATURES_FILE = path.join(DATA_DIRECTORY, 'n1ssan-features.json')
@@ -304,6 +308,18 @@ async function writeFeatures(features: FeatureFlags): Promise<void> {
   const document = { ...features, updatedAt: new Date().toISOString() }
   await writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
   await rename(temporaryPath, FEATURES_FILE)
+}
+
+/**
+ * Records that the user entered the Armory. The native overlay shows its loading
+ * pill over CS2's main menu until this file carries an id newer than the one
+ * present when the DLL was injected.
+ */
+async function writeArmoryInitiate(): Promise<void> {
+  const temporaryPath = `${INITIATE_FILE}.tmp`
+  const document = { initiated: true, id: randomUUID(), updatedAt: new Date().toISOString() }
+  await writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+  await rename(temporaryPath, INITIATE_FILE)
 }
 
 async function readRuntimeMode(): Promise<RuntimeMode | null> {
@@ -992,12 +1008,25 @@ app.post('/armory/apply', async (_req: Request, res: Response) => {
     }
 
     await writeRuntimeMode('armory')
+    // Applying is also the user saying "I am in the Armory": dismiss the native
+    // loading pill exactly as Initiate does.
+    await writeArmoryInitiate()
     res.status(200).json({ mode: 'armory', runtime, equipment })
   } catch (error) {
     console.error('Failed to apply Armory inventory:', error)
     res.status(500).json({
       error: { code: 'STORAGE_FAILURE', message: 'Armory inventory could not be applied', details: [] },
     })
+  }
+})
+
+app.post('/armory/initiate', async (_req: Request, res: Response) => {
+  try {
+    await writeArmoryInitiate()
+    res.status(200).json({ data: { initiated: true } })
+  } catch (error) {
+    console.error('Failed to record the Armory Initiate:', error)
+    res.status(500).json({ error: { code: 'STORAGE_FAILURE', message: 'Initiate could not be recorded' } })
   }
 })
 

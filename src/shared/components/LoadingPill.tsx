@@ -8,10 +8,10 @@ type LoadingPillProps = {
 /**
  * The mid-screen loading pill.
  *
- * The same capsule the game draws for its frame rate, in the same purple: a
- * translucent dark body, a bright rim and one band of light running around that
- * rim. It sits on a dimmed backdrop, so a workspace that is still connecting
- * reads as "loading" rather than as a page that failed to render.
+ * The same capsule the game draws for its frame rate: an almost black body, a
+ * faint hairline and one band of purple light running around the rim. It sits on
+ * a dimmed backdrop, so a workspace that is still connecting reads as "loading"
+ * rather than as a page that failed to render.
  *
  * The travelling light is a conic gradient rotated through an animated CSS
  * angle. Browsers without `@property` support simply get the static rim - the

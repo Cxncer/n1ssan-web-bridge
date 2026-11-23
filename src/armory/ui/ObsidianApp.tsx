@@ -20,6 +20,7 @@ import { SearchSuggestions, readRecentSearches, rememberSearch } from '../../sha
 import { fetchDiagnostics, conditionTone, type DiagnosticsDocument } from '../../shared/diagnostics'
 import { ArmoryStatePanel } from './components/ArmoryStatePanel'
 import { fetchFeatures, saveFeatures, DEFAULT_FEATURES, type FeatureFlags } from '../../shared/features'
+import { markArmoryInitiated } from '../../shared/initiate'
 import { CS2SkinCard } from './components/CS2SkinCard'
 import { ExtraFeaCard } from './components/ExtraFeaCard'
 import { CS2AttachmentCard } from './components/CS2AttachmentCard'
@@ -803,7 +804,7 @@ export default function ObsidianApp() {
               shimmerDuration="3s"
               borderRadius="9999px"
               background="#050508"
-              onClick={() => { setPage('inventory'); setActiveNavIndex(1) }}
+              onClick={() => { void markArmoryInitiated(); setPage('inventory'); setActiveNavIndex(1) }}
               className="ob-initiate-specular"
             >
               <span>Initiate</span><span aria-hidden="true" className="ob-initiate-arrow">↗</span>

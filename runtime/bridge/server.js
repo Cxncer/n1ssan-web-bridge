@@ -96,7 +96,7 @@ var ARMORY_SCHEMA_VERSION = 1;
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
 var isIsoDate = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && /^\d{4}-\d{2}-\d{2}T/.test(value);
-var isItemKind = (value) => value === "skin" || value === "sticker" || value === "charm";
+var isItemKind = (value) => value === "skin" || value === "sticker" || value === "charm" || value === "graffiti" || value === "music_kit";
 var isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
 var isSafeIdOrNull = (value) => value === void 0 || value === null || Number.isSafeInteger(value) && value >= 0;
 var isStringOrNull = (value) => value === void 0 || value === null || typeof value === "string";
@@ -38195,6 +38195,8 @@ var catalogueSources = /* @__PURE__ */ new Set([
   "n1ssan-knives",
   "bymykel-stickers",
   "bymykel-keychains",
+  "bymykel-graffiti",
+  "bymykel-music-kits",
   "external"
 ]);
 function parseCanonicalDefinitionId(kind, value) {
@@ -38216,6 +38218,8 @@ function parseCanonicalDefinitionId(kind, value) {
 function inferSource(kind, sourceId) {
   if (kind === "sticker") return "bymykel-stickers";
   if (kind === "charm") return "bymykel-keychains";
+  if (kind === "graffiti") return "bymykel-graffiti";
+  if (kind === "music_kit") return "bymykel-music-kits";
   if (/^skin-[a-z0-9-]+$/i.test(sourceId)) return "n1ssan-knives";
   if (/^\d+$/.test(sourceId)) return "n1ssan-skins";
   return "external";
@@ -38276,9 +38280,12 @@ function toCatalogueDefinition(record) {
     // skins.json.paintKit and knife-skins.json.paintIndex are paint-kit identifiers.
     paintKitId: positiveInteger(rawPaintKit),
     // ByMykel def_index is the CS2 sticker-kit / keychain definition index in these feeds.
-    stickerKitId: positiveInteger(record.stickerKitId ?? (kind === "sticker" ? record.def_index : null)),
+    // Graffiti carry the spray pattern in the same "sticker slot 0 id" the
+    // sticker feed uses, so its def_index is the kit id as well.
+    stickerKitId: positiveInteger(record.stickerKitId ?? (kind === "sticker" || kind === "graffiti" ? record.def_index : null)),
     keychainId: slabSealedKit > 0 ? SLAB_KEYCHAIN_ID : positiveInteger(record.keychainId ?? (kind === "charm" ? record.def_index : null)),
     sealedStickerKit: slabSealedKit > 0 ? slabSealedKit : positiveInteger(record.sealedStickerKit),
+    musicKitId: positiveInteger(record.musicKitId ?? (kind === "music_kit" ? record.def_index : null)),
     minFloat: typeof record.minFloat === "number" ? record.minFloat : null,
     maxFloat: typeof record.maxFloat === "number" ? record.maxFloat : null,
     phase: record.phase ?? null,
@@ -38368,6 +38375,9 @@ var RARITY_NUMBER = {
 };
 var DEF_STICKER = 1209;
 var DEF_KEYCHAIN = 1355;
+var DEF_SPRAY_PAINT = 1349;
+var DEF_MUSIC_KIT = 1314;
+var SPRAY_CHARGES = 50;
 function buildArmoryCatalogue(records) {
   const index = /* @__PURE__ */ new Map();
   for (const record of records) {
@@ -38394,10 +38404,20 @@ function slabFromDefinitionId(definitionId) {
   const sealedStickerKit = Number(match[1]);
   return Number.isSafeInteger(sealedStickerKit) && sealedStickerKit > 0 ? { sealedStickerKit } : null;
 }
+function graffitiFromDefinitionId(definitionId) {
+  const tail = definitionId.slice(definitionId.lastIndexOf(":") + 1);
+  if (!tail) return null;
+  const match = /^graffiti-(\d+)(?:_(\d+))?$/i.exec(decodeURIComponent(tail));
+  if (!match) return null;
+  const kit = Number(match[1]);
+  if (!Number.isSafeInteger(kit) || kit <= 0) return null;
+  const tint = match[2] ? Number(match[2]) : 0;
+  return { kit, tint: Number.isSafeInteger(tint) && tint > 0 ? tint : 0 };
+}
 function kitFromDefinitionId(definitionId) {
   const tail = definitionId.slice(definitionId.lastIndexOf(":") + 1);
   if (!tail) return null;
-  const match = /(?:sticker|charm|keychain)-?(\d+)$/i.exec(decodeURIComponent(tail));
+  const match = /(?:sticker|charm|keychain|graffiti|music[-_ ]?kit)-?(\d+)$/i.exec(decodeURIComponent(tail));
   if (!match) return null;
   const kit = Number(match[1]);
   return Number.isSafeInteger(kit) && kit > 0 ? kit : null;
@@ -38447,6 +38467,39 @@ function projectArmoryInventory(armory, catalogue, schemaItems) {
       continue;
     }
     const entry = catalogue.get(instance.definitionId);
+    if (instance.kind === "graffiti" || instance.kind === "music_kit") {
+      const spray = instance.kind === "graffiti" ? graffitiFromDefinitionId(instance.definitionId) : null;
+      const kit = (instance.kind === "graffiti" ? entry?.definition.stickerKitId ?? spray?.kit : entry?.definition.musicKitId) ?? kitFromDefinitionId(instance.definitionId);
+      if (!kit) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: instance.kind === "graffiti" ? "no graffiti kit ID could be resolved" : "no music kit ID could be resolved"
+        });
+        continue;
+      }
+      for (let copy = 0; copy < copies; ++copy) {
+        items.push({
+          instanceId: copies > 1 ? `${instance.id}#${copy}` : instance.id,
+          definitionId: instance.definitionId,
+          definitionIndex: instance.kind === "graffiti" ? DEF_SPRAY_PAINT : DEF_MUSIC_KIT,
+          paintKit: 0,
+          float: 1e-3,
+          seed: 0,
+          statTrak: false,
+          quality: 4,
+          rarity: rarityNumber(entry?.definition.rarity ?? null),
+          customName: null,
+          kind: instance.kind,
+          ...instance.kind === "graffiti" ? {
+            stickerKit: kit,
+            spraysRemaining: SPRAY_CHARGES,
+            ...spray && spray.tint > 0 ? { sprayTint: spray.tint } : {}
+          } : { musicKit: kit }
+        });
+      }
+      continue;
+    }
     if (instance.kind === "sticker" || instance.kind === "charm") {
       const slab = instance.kind === "charm" ? slabFromDefinitionId(instance.definitionId) : null;
       const kit = (instance.kind === "sticker" ? entry?.definition.stickerKitId : slab ? 37 : entry?.definition.keychainId) ?? kitFromDefinitionId(instance.definitionId);
@@ -39175,6 +39228,7 @@ var EQUIPMENT_FILE = path5.join(DATA_DIRECTORY, "armory-equipment.json");
 var equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE);
 var ARMORY_INVENTORY_FILE = path5.join(DATA_DIRECTORY, "armory-inventory.json");
 var MODE_FILE = path5.join(DATA_DIRECTORY, "runtime-mode.json");
+var INITIATE_FILE = path5.join(DATA_DIRECTORY, "n1ssan-armory-initiate.json");
 var FEATURES_FILE = path5.join(DATA_DIRECTORY, "n1ssan-features.json");
 var LOADOUT_FILE = path5.join(DATA_DIRECTORY, "loadout-profiles.json");
 var loadoutStore = new LoadoutProfilesStore(LOADOUT_FILE);
@@ -39315,6 +39369,13 @@ async function writeFeatures(features) {
   await writeFile5(temporaryPath, `${JSON.stringify(document, null, 2)}
 `, "utf8");
   await rename5(temporaryPath, FEATURES_FILE);
+}
+async function writeArmoryInitiate() {
+  const temporaryPath = `${INITIATE_FILE}.tmp`;
+  const document = { initiated: true, id: randomUUID(), updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  await writeFile5(temporaryPath, `${JSON.stringify(document, null, 2)}
+`, "utf8");
+  await rename5(temporaryPath, INITIATE_FILE);
 }
 async function readRuntimeMode() {
   try {
@@ -39763,12 +39824,22 @@ app.post("/armory/apply", async (_req, res) => {
       return;
     }
     await writeRuntimeMode("armory");
+    await writeArmoryInitiate();
     res.status(200).json({ mode: "armory", runtime, equipment });
   } catch (error) {
     console.error("Failed to apply Armory inventory:", error);
     res.status(500).json({
       error: { code: "STORAGE_FAILURE", message: "Armory inventory could not be applied", details: [] }
     });
+  }
+});
+app.post("/armory/initiate", async (_req, res) => {
+  try {
+    await writeArmoryInitiate();
+    res.status(200).json({ data: { initiated: true } });
+  } catch (error) {
+    console.error("Failed to record the Armory Initiate:", error);
+    res.status(500).json({ error: { code: "STORAGE_FAILURE", message: "Initiate could not be recorded" } });
   }
 });
 app.get("/features", async (_req, res) => {
