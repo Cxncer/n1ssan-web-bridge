@@ -28,6 +28,7 @@ import { OverviewCard } from './components/OverviewCard'
 import { ProfileCard } from './components/ProfileCard'
 import ObsidianDropdown from '../../shared/components/ObsidianDropdown'
 import AddToInventoryDialog from './components/AddToInventoryDialog'
+import { buildCrateCatalog, openCrate, type ArmoryCrate, type ContainerDrop } from '../container-open'
 import {
   getCategory,
   isAgent,
@@ -36,6 +37,9 @@ import {
   rarityRank,
   rarityTextColor,
   skinCatalogue,
+  isStorageUnit,
+  toolsCatalogue,
+  DEF_STATTRAK_SWAP,
   type BaseWeapon,
   type Skin,
 } from './catalogue'
@@ -44,7 +48,7 @@ import {
 type InventoryItem = ObsidianInventoryItem
 type InventoryProfile = ObsidianInventoryProfile
 const makeId = () => `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-const normalizeItem = (item: InventoryItem): InventoryItem => ({ ...item, kind: item.kind ?? 'skin', definitionId: catalogueDefinitionId(item.kind ?? 'skin', item.definitionId), quantity: Math.max(1, Number(item.quantity) || 1), float: item.float ?? '', seed: item.seed ?? '', stattrak: item.stattrak ?? false, stattrakKills: item.stattrakKills ?? 0, customName: item.customName ?? '' })
+const normalizeItem = (item: InventoryItem): InventoryItem => ({ ...item, kind: item.kind ?? 'skin', definitionId: catalogueDefinitionId(item.kind ?? 'skin', item.definitionId), quantity: Math.max(1, Number(item.quantity) || 1), float: item.float ?? '', seed: item.seed ?? '', stattrak: item.stattrak ?? false, stattrakKills: item.stattrakKills ?? 0, souvenir: item.souvenir ?? false, customName: item.customName ?? '' })
 const normalizeItems = (items: InventoryItem[]) => { const normalized = items.map(normalizeItem), merged: InventoryItem[] = []; for (const item of normalized) { if (item.kind === 'skin') { merged.push(item); continue } const existing = merged.find(x => x.kind === item.kind && x.definitionId === item.definitionId && (x.seed ?? '') === (item.seed ?? '')); if (existing) existing.quantity = (existing.quantity ?? 1) + (item.quantity ?? 1); else merged.push(item) } return merged }
 const profileId = () => `profile-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
 const STORAGE_KEY = 'n1ssan-obsidian-preview-v1'
@@ -92,7 +96,7 @@ export default function ObsidianApp() {
   const [category, setCategory] = useState('All items')
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('Recently Added')
-  const [dialog, setDialog] = useState<'add' | 'detail' | 'profiles' | 'diagnostics' | 'customize' | 'quantity' | null>(null)
+  const [dialog, setDialog] = useState<'add' | 'detail' | 'profiles' | 'diagnostics' | 'customize' | 'quantity' | 'open' | 'swap' | null>(null)
   const [page, setPage] = useState<'home' | 'inventory'>('home')
   const [activeNavIndex, setActiveNavIndex] = useState(0)
   const [pendingSkin, setPendingSkin] = useState<Skin | null>(null)
@@ -102,6 +106,7 @@ export default function ObsidianApp() {
   const [pendingFloat, setPendingFloat] = useState('0.00000')
   const [pendingSeed, setPendingSeed] = useState('1')
   const [pendingStatTrak, setPendingStatTrak] = useState(false)
+  const [pendingSouvenir, setPendingSouvenir] = useState(false)
   const [pendingName, setPendingName] = useState('')
   const [selectedInstance, setSelectedInstance] = useState<string | null>(null)
   const [profileName, setProfileName] = useState('')
@@ -113,6 +118,12 @@ export default function ObsidianApp() {
   const [slabItems, setSlabItems] = useState<Skin[]>([])
   const [slabLoading, setSlabLoading] = useState(false)
   const [slabError, setSlabError] = useState('')
+  // Container opening: the crate catalogue, the picker's search, and the last
+  // drop (kept on screen so the result can be read after it lands).
+  const [crates, setCrates] = useState<ArmoryCrate[]>([])
+  const [crateSearch, setCrateSearch] = useState('')
+  const [crateLoading, setCrateLoading] = useState(false)
+  const [lastDrop, setLastDrop] = useState<ContainerDrop | null>(null)
   // The weapon-skin catalogue the filter needs: collections, crates and phase
   // only exist in ByMykel's skins feed, not in the flat one bundled here.
   const [skinFeed, setSkinFeed] = useState<any[]>([])
@@ -172,7 +183,7 @@ export default function ObsidianApp() {
       .finally(() => setDiagnosticsLoading(false))
   }
 
-  const allCatalogue = useMemo(() => [...skinCatalogue, ...legacyKnifeCatalogue, ...specialItems, ...slabItems], [specialItems, slabItems])
+  const allCatalogue = useMemo(() => [...skinCatalogue, ...legacyKnifeCatalogue, ...specialItems, ...slabItems, ...toolsCatalogue], [specialItems, slabItems])
   // ByMykel entries are keyed by weapon + pattern, which is how the flat skin
   // catalogue stores its own rows ("weapon" and "name").
   const skinFeedIndex = useMemo(() => {
@@ -234,7 +245,10 @@ export default function ObsidianApp() {
   )?.image
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const result = owned.filter(({ skin }) => (!q || `${skin.weapon} ${skin.name} ${skin.rarity}`.toLowerCase().includes(q)) && (category === 'All items' || getCategory(skin) === category))
+    const result = owned.filter(({ skin }) => {
+      if (q && !`${skin.weapon} ${skin.name} ${skin.rarity}`.toLowerCase().includes(q)) return false
+      return category === 'All items' || getCategory(skin) === category
+    })
     if (sort === 'Recently Added') result.reverse()
     if (sort === 'Name A–Z') result.sort((a,b) => a.skin.weapon.localeCompare(b.skin.weapon) || a.skin.name.localeCompare(b.skin.name))
     if (sort === 'Float: Lowest') result.sort((a,b) => Number(a.item.float) - Number(b.item.float))
@@ -243,7 +257,7 @@ export default function ObsidianApp() {
   }, [owned, search, category, sort])
   const selected = owned.find(x => x.item.instanceId === selectedInstance)
   const searching = search.trim().length > 0
-  const counts = ['Rifles','Pistols','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits'].map(label => ({ label, count: owned.filter(x => getCategory(x.skin) === label).reduce((n,x) => n + (x.item.quantity ?? 1), 0) }))
+  const counts = ['Rifles','Pistols','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits','Patches','Collectibles','Tools'].map(label => ({ label, count: owned.filter(x => getCategory(x.skin) === label).reduce((n,x) => n + (x.item.quantity ?? 1), 0) }))
   const totalUnits = items.reduce((n,item) => n + (item.quantity ?? 1), 0)
   const applyArmoryDocument = (document: Parameters<typeof fromArmoryDocument>[0]) => {
     const view = fromArmoryDocument(document)
@@ -257,6 +271,14 @@ export default function ObsidianApp() {
     setActiveId(active.id)
     appliedIdRef.current = active.id
     setItems(active.items.map(item => ({ ...item })))
+  }
+
+  // A validation failure names the offending fields in `details`; without them
+  // the banner only ever said "validation failed" and the fix was guesswork.
+  const saveErrorMessage = (error: unknown) => {
+    const message = error instanceof Error ? error.message : 'Armory could not save your changes.'
+    const details = error instanceof ArmoryBridgeError ? error.details : []
+    return details.length > 0 ? `${message} (${details.join('; ')})` : message
   }
 
   const persistSnapshot = (nextProfiles: InventoryProfile[], nextActiveId: string) => {
@@ -278,7 +300,7 @@ export default function ObsidianApp() {
       }).catch(error => {
         writeBlockedRef.current = true
         setArmorySaveError({
-          message: error instanceof Error ? error.message : 'Armory could not save your changes.',
+          message: saveErrorMessage(error),
           conflict: error instanceof ArmoryBridgeError && error.status === 409,
         })
       })
@@ -304,7 +326,7 @@ export default function ObsidianApp() {
       }).catch(error => {
         writeBlockedRef.current = true
         setArmorySaveError({
-          message: error instanceof Error ? error.message : 'Armory could not save your changes.',
+          message: saveErrorMessage(error),
           conflict: error instanceof ArmoryBridgeError && error.status === 409,
         })
       })
@@ -439,11 +461,15 @@ export default function ObsidianApp() {
     }
     persistSnapshot(nextProfiles, nextActiveId)
   }
-  const addSkin = (skin: Skin, quantity = 1, custom?: { float: string; seed: string; stattrak: boolean; customName: string }) => {
+  const addSkin = (skin: Skin, quantity = 1, custom?: { float: string; seed: string; stattrak: boolean; souvenir?: boolean; customName: string; tradableAfter?: string }) => {
     const kind = skin.kind ?? 'skin'
     const definitionId = toCatalogueDefinition(skin).id
 
-    if (kind !== 'skin') {
+    if (kind === 'tool') {
+      // Lootline adds a tool as its own item every time, and names a Storage
+      // Unit right there; tools never merge into one stack.
+      updateItems([...items, { instanceId: makeId(), definitionId, kind, quantity, float: '', seed: '', stattrak: false, customName: custom?.customName ?? '' }])
+    } else if (kind !== 'skin') {
       const stackSeed = String(custom?.seed ?? '')
       const existing = items.find(item => item.kind === kind && item.definitionId === definitionId &&
         (String(item.seed ?? '').trim() || '') === (stackSeed.trim() || ''))
@@ -452,22 +478,52 @@ export default function ObsidianApp() {
         : [...items, { instanceId: makeId(), definitionId, kind, quantity, float: '', seed: String(custom?.seed ?? ''), stattrak: false, customName: '' }]
       updateItems(next)
     } else {
-      updateItems([...items, { instanceId: makeId(), definitionId, kind, quantity: 1, float: custom?.float ?? '', seed: custom?.seed ?? '', stattrak: custom?.stattrak ?? false, customName: custom?.customName ?? '' }])
+      updateItems([...items, { instanceId: makeId(), definitionId, kind, quantity: 1, float: custom?.float ?? '', seed: custom?.seed ?? '', stattrak: custom?.stattrak ?? false, souvenir: custom?.souvenir ?? false, customName: custom?.customName ?? '', ...(custom?.tradableAfter ? { tradableAfter: custom.tradableAfter } : {}) }])
     }
 
     // The catalogue stays open (and on the same tab) so several items can be
     // added in a row without reopening it.
     setPendingSkin(null)
-    setDialog('add')
+    // A container drop keeps the container open, so a case can be opened again.
+    setDialog(dialog === 'open' ? 'open' : 'add')
     setNotice(`${skin.weapon} · ${skin.name}${kind === 'skin' ? '' : ` ×${quantity}`} added to inventory`)
   }
 
-  const chooseCatalogueItem = (skin: Skin) => { const kind = skin.kind ?? 'skin'; if (kind !== 'skin') { setPendingSkin(skin); setPendingQuantity(1); setPendingCharmSeed('0'); setDialog('quantity'); return } if (isAgent(skin)) { addSkin(skin); return } setPendingSkin(skin); setPendingFloat(Number(skin.minFloat ?? 0).toFixed(5)); setPendingSeed('1'); setPendingStatTrak(false); setPendingName(''); setDialog('customize') }
+  const chooseCatalogueItem = (skin: Skin) => { const kind = skin.kind ?? 'skin'; if (kind !== 'skin') { setPendingSkin(skin); setPendingQuantity(1); setPendingCharmSeed('0'); setPendingName(''); setDialog('quantity'); return } if (isAgent(skin)) { addSkin(skin); return } setPendingSkin(skin); setPendingFloat(Number(skin.minFloat ?? 0).toFixed(5)); setPendingSeed('1'); setPendingStatTrak(false); setPendingSouvenir(false); setPendingName(''); setDialog('customize') }
   const removeInventoryItem = (item: InventoryItem) => { updateItems(items.filter(x => x.instanceId !== item.instanceId)); setNotice('Item removed from inventory') }
   const updateSelected = (patch: Partial<InventoryItem>) => {
     if (!selected) return
     updateItems(items.map(item => item.instanceId === selected.item.instanceId ? { ...item, ...patch } : item))
   }
+  // Lootline's StatTrak Swap Tool: two StatTrak items exchange their kill
+  // counts, and the tool is used up. The counts live in the Armory profile and
+  // reach the game through the projection, so nothing has to happen in CS2.
+  const statTrakTool = items.find(item => (item.kind ?? 'skin') === 'tool' &&
+    catalogueById.get(catalogueDefinitionId('tool', item.definitionId))?.gameDefinitionId === DEF_STATTRAK_SWAP)
+
+  const swapStatTrak = (targetId: string) => {
+    if (!selected) return
+    const target = items.find(item => item.instanceId === targetId)
+    if (!target || !statTrakTool) { setNotice('A StatTrak Swap Tool is needed'); return }
+
+    const fromKills = Number(selected.item.stattrakKills ?? 0)
+    const toKills = Number(target.stattrakKills ?? 0)
+    const remainingTool = (statTrakTool.quantity ?? 1) - 1
+
+    updateItems(items
+      .map(item => item.instanceId === selected.item.instanceId
+        ? { ...item, stattrakKills: toKills }
+        : item.instanceId === target.instanceId
+          ? { ...item, stattrakKills: fromKills }
+          : item.instanceId === statTrakTool.instanceId && remainingTool > 0
+            ? { ...item, quantity: remainingTool }
+            : item)
+      .filter(item => item.instanceId !== statTrakTool.instanceId || remainingTool > 0))
+
+    setDialog('detail')
+    setNotice(`StatTrak counts swapped with ${target.customName.trim() || 'the other item'} · tool used`)
+  }
+
   const removeSelected = () => {
     if (!selected) return
     updateItems(items.filter(item => item.instanceId !== selected.item.instanceId)); setSelectedInstance(null); setDialog(null); setNotice('Item removed from inventory')
@@ -501,8 +557,12 @@ export default function ObsidianApp() {
       fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/graffiti.json').then(r => (r.ok ? r.json() : [])).catch(() => []),
       fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/music_kits.json').then(r => (r.ok ? r.json() : [])).catch(() => []),
       // Only for the Agents card preview; a failure must not break the other catalogues.
-      fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/agents.json').then(r => (r.ok ? r.json() : [])).catch(() => [])
-    ]).then(([stickers, charms, slabs, graffiti, musicKits, agents]) => {
+      fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/agents.json').then(r => (r.ok ? r.json() : [])).catch(() => []),
+      // Agent patches, and the collectibles (pins, coins, service medals,
+      // trophies) CS2 owns one definition per item for.
+      fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/patches.json').then(r => (r.ok ? r.json() : [])).catch(() => []),
+      fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/collectibles.json').then(r => (r.ok ? r.json() : [])).catch(() => [])
+    ]).then(([stickers, charms, slabs, graffiti, musicKits, agents, patches, collectibles]) => {
       if (cancelled) return
       const mapItems = (entries: any[], kind: 'sticker' | 'charm'): Skin[] => entries.map(entry => {
         const rarity: string = entry.rarity?.name ?? 'Unknown Grade'
@@ -566,11 +626,39 @@ export default function ObsidianApp() {
           }
         })
 
+      // Patches and collectibles ARE their item definition: CS2 has one
+      // definition per patch, pin, coin, medal and trophy, so def_index is the
+      // item the runtime has to create - not a kit id in an attribute.
+      const mapFlatItems = (entries: any[], kind: 'patch' | 'collectible'): Skin[] =>
+        (Array.isArray(entries) ? entries : []).map(entry => {
+          const rarity: string = entry.rarity?.name ?? 'Base Grade'
+          const type: string = String(entry.type ?? '').trim()
+          const definitionIndex = /^\d+$/.test(String(entry.def_index ?? '')) ? Number(entry.def_index) : null
+
+          return {
+            id: `${kind}:${entry.id}`, kind,
+            weapon: kind === 'patch' ? 'Patch' : 'Collectible',
+            name: String(entry.name ?? '').replace(/^Patch\s*\|\s*/i, ''),
+            type: type || (kind === 'patch' ? 'Patches' : 'Collectibles'),
+            rarity, color: entry.rarity?.color ?? '#8c9b90',
+            art: kind === 'patch' ? 'PA' : 'CO',
+            description: String(entry.description ?? '').replace(/<[^>]+>/g, ' ').trim(),
+            image: entry.image,
+            gameDefinitionId: definitionIndex,
+            facets: {
+              rarity: rarity ? [rarity] : [],
+              type: [type || (kind === 'patch' ? 'Patch' : 'Collectible')],
+            },
+          }
+        })
+
       setSpecialItems([
         ...mapItems(stickers, 'sticker'),
         ...mapItems(charms, 'charm'),
         ...mapKitItems(graffiti, 'graffiti'),
         ...mapKitItems(musicKits, 'music_kit'),
+        ...mapFlatItems(patches, 'patch'),
+        ...mapFlatItems(collectibles, 'collectible'),
       ])
 
       // A Sticker Slab is one sticker sealed in a display case. CS2 draws the slab
@@ -671,6 +759,19 @@ export default function ObsidianApp() {
     }
 
     void connect()
+    return () => { cancelled = true }
+  }, [])
+
+  // The containers the Armory can open: cases, souvenir packages and crates,
+  // each with the drop table ByMykel's feed gives it.
+  useEffect(() => {
+    let cancelled = false
+    setCrateLoading(true)
+    fetch('https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/crates.json')
+      .then(response => (response.ok ? response.json() : []))
+      .then(entries => { if (!cancelled) setCrates(buildCrateCatalog(entries)) })
+      .catch(() => { if (!cancelled) setCrates([]) })
+      .finally(() => { if (!cancelled) setCrateLoading(false) })
     return () => { cancelled = true }
   }, [])
 
@@ -828,18 +929,24 @@ export default function ObsidianApp() {
 
       <section className="ob-inventory-section">
         <div className="ob-section-head"><div><h2>Inventory <span>Overview</span></h2></div><div className="ob-section-meta"><span className="live-dot" /> {visible.length} ITEMS DISPLAYED</div></div>
-        <div className="ob-toolbar"><div className="search-suggestions-anchor ob-search-anchor"><label className="ob-search"><span>⌕</span><input value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') setRecentInventorySearches(rememberSearch('inventory', search)) }} placeholder="Search your inventory..." /><kbd>⌘ K</kbd></label><SearchSuggestions query={search} values={inventorySuggestionValues} recent={recentInventorySearches} onPick={value => { setSearch(value); setRecentInventorySearches(rememberSearch('inventory', value)) }} /></div><div className="ob-sort"><span>SORT BY</span><ObsidianDropdown ariaLabel="Sort inventory" className="sort-dropdown" value={sort} options={[{ value: "Recently Added", label: "Recently Added" }, { value: "Name A–Z", label: "Name A–Z" }, { value: "Float: Lowest", label: "Float: Lowest" }, { value: "Rarity: Highest", label: "Rarity: Highest" }]} onChange={setSort} /></div><button className="ob-button shimmer-button add-item-button" onClick={() => setDialog('add')}><span>＋</span> Add item</button></div>
-        <div className="ob-filters">{['All items','Rifles','Pistols','Mid-Tier','Snipers','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits'].map(c => <button key={c} className={category === c ? 'selected' : ''} onClick={() => setCategory(c)}>{c}<small>{c === 'All items' ? totalUnits : owned.filter(x => getCategory(x.skin) === c).reduce((n,x) => n + (x.item.quantity ?? 1), 0)}</small></button>)}</div>
+        <div className="ob-toolbar"><div className="search-suggestions-anchor ob-search-anchor"><label className="ob-search"><span>⌕</span><input value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') setRecentInventorySearches(rememberSearch('inventory', search)) }} placeholder="Search your inventory..." /><kbd>⌘ K</kbd></label><SearchSuggestions query={search} values={inventorySuggestionValues} recent={recentInventorySearches} onPick={value => { setSearch(value); setRecentInventorySearches(rememberSearch('inventory', value)) }} /></div><div className="ob-sort"><span>SORT BY</span><ObsidianDropdown ariaLabel="Sort inventory" className="sort-dropdown" value={sort} options={[{ value: "Recently Added", label: "Recently Added" }, { value: "Name A–Z", label: "Name A–Z" }, { value: "Float: Lowest", label: "Float: Lowest" }, { value: "Rarity: Highest", label: "Rarity: Highest" }]} onChange={setSort} /></div><button className="ob-button secondary" onClick={() => { setLastDrop(null); setDialog('open') }}>Open container</button><button className="ob-button shimmer-button add-item-button" onClick={() => setDialog('add')}><span>＋</span> Add item</button></div>
+        <div className="ob-filters">{['All items','Rifles','Pistols','Mid-Tier','Snipers','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits','Patches','Collectibles','Tools'].map(c => <button key={c} className={category === c ? 'selected' : ''} onClick={() => setCategory(c)}>{c}<small>{c === 'All items' ? totalUnits : owned.filter(x => getCategory(x.skin) === c).reduce((n,x) => n + (x.item.quantity ?? 1), 0)}</small></button>)}</div>
 
         {visible.length ? <div className={`ob-item-grid ${searching ? 'search-active' : ''}`}>{visible.map(({ item, skin }) => {
           const itemKind = item.kind ?? 'skin'
           const openItem = () => { setSelectedInstance(item.instanceId); setDialog('detail') }
           if (itemKind !== 'skin') {
-            return <CS2AttachmentCard key={item.instanceId} itemName={skin.name} itemType={itemKind === 'sticker' ? 'Sticker' : 'Charm'} rarity={skin.rarity} imageUrl={skin.image ?? ''} qualityOrFinish={itemKind === 'sticker' ? (skin.variant || undefined) : `Pattern ${Math.max(0, Math.min(1000, Number(item.seed.trim() || 0)))}`} quantity={item.quantity ?? 1} onOpen={openItem} onRemove={() => removeInventoryItem(item)} />
+            const cardType = itemKind === 'sticker' ? 'Sticker' : itemKind === 'charm' ? 'Charm' : itemKind === 'graffiti' ? 'Graffiti' : itemKind === 'music_kit' ? 'Music Kit' : itemKind === 'patch' ? 'Patch' : itemKind === 'collectible' ? 'Collectible' : 'Tool'
+            // A tool, a graffiti and a music kit carry no float or seed, so the
+            // spot where a skin's footer values go stays empty for them (the
+            // catalogue blurb used to sit there in orange). A sticker keeps its
+            // finish and a charm its pattern seed.
+            const cardDetail = itemKind === 'sticker' ? (skin.variant || undefined) : itemKind === 'charm' ? `Pattern ${Math.max(0, Math.min(1000, Number(item.seed.trim() || 0)))}` : undefined
+            return <CS2AttachmentCard key={item.instanceId} itemName={skin.name} itemType={cardType} rarity={skin.rarity} imageUrl={skin.image ?? ''} qualityOrFinish={cardDetail} quantity={item.quantity ?? 1} onOpen={openItem} onRemove={() => removeInventoryItem(item)} />
           }
           const stickerImages = (item.attachments?.stickers ?? []).slice(0, 5).map(sticker => imageForKit('sticker', sticker.kitId)).filter((image): image is string => !!image)
           const charmImage = item.attachments?.charm ? imageForKit('charm', item.attachments.charm.kitId) : undefined
-          return <CS2SkinCard key={item.instanceId} weaponName={`${skin.weapon} | ${skin.name}`} rarity={skin.rarity} imageUrl={skin.image ?? ''} nameTag={item.customName.trim() || undefined} isStatTrak={getCategory(skin) !== 'Gloves' && item.stattrak} floatValue={!isAgent(skin) && item.float.trim() ? Number(item.float) : null} seed={!isAgent(skin) && item.seed.trim() ? Number(item.seed) : null} stickers={stickerImages} charm={charmImage} onOpen={openItem} onRemove={() => removeInventoryItem(item)} />
+          return <CS2SkinCard key={item.instanceId} weaponName={`${skin.weapon} | ${skin.name}`} rarity={skin.rarity} imageUrl={skin.image ?? ''} nameTag={item.customName.trim() || undefined} isStatTrak={getCategory(skin) !== 'Gloves' && item.stattrak} isSouvenir={getCategory(skin) !== 'Gloves' && item.souvenir === true} floatValue={!isAgent(skin) && item.float.trim() ? Number(item.float) : null} seed={!isAgent(skin) && item.seed.trim() ? Number(item.seed) : null} stickers={stickerImages} charm={charmImage} onOpen={openItem} onRemove={() => removeInventoryItem(item)} />
         })}</div> : <div className="ob-empty"><span>⌕</span><h3>Nothing in this view</h3><p>Try another filter or add an item from the catalogue.</p><button className="ob-button shimmer-button" onClick={() => { setCategory('All items'); setSearch('') }}>Clear filters</button></div>}
       </section>
       <footer className="ob-footer"><span>n1ssan <b>/</b> ARMORY</span><span>{'INVENTORY WORKSPACE'} <i /> PREVIEW BUILD</span><span>COUNTER-STRIKE 2</span></footer>
@@ -867,9 +974,13 @@ export default function ObsidianApp() {
         rickshawPreview={rickshawPreview}
         agentFallbackImage={rickshawImage}
       />}
-      {dialog === 'customize' && pendingSkin && <section className="ob-dialog ob-customize-dialog"><div className="dialog-head"><div><div className="ob-kicker">NEW INVENTORY INSTANCE</div><h2>Configure <span>item.</span></h2><p>Set the finish details before importing it into your armory.</p></div><button className="dialog-close" onClick={() => setDialog('add')}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{pendingSkin.image && <img src={pendingSkin.image} alt=""/>}</div><div><small>{pendingSkin.weapon}</small><h3>{pendingSkin.name}</h3><span><b style={{ color: rarityTextColor(pendingSkin) }}>{pendingSkin.rarity}</b> · {getCategory(pendingSkin)}</span></div></div><div className="ob-fields customize-fields"><label className="field-wide float-field">FLOAT VALUE <div className="float-slider-wrap"><div className="float-slider-value"><span>{Number(pendingFloat).toFixed(5)}</span><b>{Number(pendingFloat) <= 0.07 ? 'FN' : Number(pendingFloat) <= 0.15 ? 'MW' : Number(pendingFloat) <= 0.38 ? 'FT' : Number(pendingFloat) <= 0.45 ? 'WW' : 'BS'}</b></div><input className="float-slider" type="range" min={pendingSkin.minFloat ?? 0} max={pendingSkin.maxFloat ?? 1} step="0.00001" value={Math.min(pendingSkin.maxFloat ?? 1, Math.max(pendingSkin.minFloat ?? 0, Number(pendingFloat) || 0))} style={{ background: `linear-gradient(90deg, ${Number(pendingFloat) <= 0.07 ? '#65a9e8' : Number(pendingFloat) <= 0.15 ? '#62b987' : Number(pendingFloat) <= 0.38 ? '#b6bd55' : Number(pendingFloat) <= 0.45 ? '#d99a48' : '#d65d5d'} 0%, ${Number(pendingFloat) <= 0.07 ? '#65a9e8' : Number(pendingFloat) <= 0.15 ? '#62b987' : Number(pendingFloat) <= 0.38 ? '#b6bd55' : Number(pendingFloat) <= 0.45 ? '#d99a48' : '#d65d5d'} ${((Number(pendingFloat) - (pendingSkin.minFloat ?? 0)) / ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0) || 1)) * 100}%, #303030 ${((Number(pendingFloat) - (pendingSkin.minFloat ?? 0)) / ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0) || 1)) * 100}%, #303030 100%)` }} onChange={e => setPendingFloat(Number(e.target.value).toFixed(5))}/><div className="slider-marks"><span>{(pendingSkin.minFloat ?? 0).toFixed(2)}</span><span>{((pendingSkin.minFloat ?? 0) + ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0)) * 0.25).toFixed(2)}</span><span>{((pendingSkin.minFloat ?? 0) + ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0)) * 0.5).toFixed(2)}</span><span>{((pendingSkin.minFloat ?? 0) + ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0)) * 0.75).toFixed(2)}</span><span>{(pendingSkin.maxFloat ?? 1).toFixed(2)}</span></div></div><input className="custom-float-input" value={pendingFloat} onChange={e => setPendingFloat(e.target.value)} inputMode="decimal" placeholder="Custom float (0.00000–1.00000)"/></label><label>PAINT SEED<input value={pendingSeed} onChange={e => setPendingSeed(String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)))} inputMode="numeric" maxLength={4} placeholder="0–1000"/>{getCategory(pendingSkin) === 'Knives' && pendingSkin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is a Case Hardened pattern variant determined by the paint seed.</small>}</label>{getCategory(pendingSkin) !== 'Gloves' && <div className="field-label">STATTRAK™ <button type="button" className={`stattrak-toggle ${pendingStatTrak ? 'enabled' : ''}`} aria-pressed={pendingStatTrak} onClick={() => setPendingStatTrak(v => !v)}><span className="st-toggle-track"><i/></span></button></div>}<label className="field-wide">NAME TAG<input value={pendingName} onChange={e => setPendingName(e.target.value)} placeholder="Optional name tag..." maxLength={20}/></label></div><div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('add')}>Back to catalogue</button><button className="ob-button shimmer-button" onClick={() => { const min = pendingSkin.minFloat ?? 0, max = pendingSkin.maxFloat ?? 1, value = Number(pendingFloat); if (!Number.isFinite(value) || value < min || value > max) { setNotice(`Float must be between ${min.toFixed(5)} and ${max.toFixed(5)}`); return } addSkin(pendingSkin, 1, { float: value.toFixed(5), seed: pendingSeed, stattrak: getCategory(pendingSkin) !== 'Gloves' && pendingStatTrak, customName: pendingName.trim() }) }}>Add to inventory <span>＋</span></button></div></section>}
-      {dialog === 'quantity' && pendingSkin && <section className="ob-dialog ob-quantity-dialog"><div className="dialog-head"><div><div className="ob-kicker">STACK QUANTITY</div><h2>Add <span>{pendingSkin.kind === 'charm' ? 'charm.' : pendingSkin.kind === 'graffiti' ? 'graffiti.' : pendingSkin.kind === 'music_kit' ? 'music kit.' : 'stickers.'}</span></h2><p>How many copies would you like to import?</p></div><button className="dialog-close" onClick={() => setDialog('add')}>×</button></div><div className="quantity-item-preview"><div className="catalogue-thumb">{pendingSkin.image && <img src={pendingSkin.image} alt=""/>}</div><div><strong>{pendingSkin.name}</strong><small><span style={{ color: rarityTextColor(pendingSkin) }}>{pendingSkin.rarity}</span> · {pendingSkin.kind}</small></div></div><div className="quantity-control"><button onClick={() => setPendingQuantity(n => Math.max(1,n-1))} aria-label="Decrease quantity">−</button><input type="number" min="1" max="999" value={pendingQuantity} onChange={e => setPendingQuantity(Math.max(1,Math.min(999,Number(e.target.value)||1)))}/><button onClick={() => setPendingQuantity(n => Math.min(999,n+1))} aria-label="Increase quantity">＋</button></div>{pendingSkin.kind === 'charm' && (pendingSkin.sealedStickerKit ?? 0) === 0 && <div className="ob-fields ob-charm-pattern"><label className="field-wide">CHARM PATTERN / SEED<input value={pendingCharmSeed} onChange={e => setPendingCharmSeed(String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)))} inputMode="numeric" maxLength={4} placeholder="0–1000" /><small className="seed-hint">Pick the pattern seed now; it is applied to the charm when you attach it.</small></label></div>}<div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('add')}>Back</button><button className="ob-button shimmer-button" onClick={() => addSkin(pendingSkin, pendingQuantity, { float: '', seed: pendingCharmSeed, stattrak: false, customName: '' })}>Add ×{pendingQuantity} to inventory</button></div></section>}
-      {dialog === 'detail' && selected && <section className="ob-dialog ob-detail-dialog"><div className="dialog-head"><div><h2>Item <span>details.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{selected.skin.image && <img src={selected.skin.image} alt="" />}</div><div><small>{selected.skin.weapon}</small><h3>{selected.skin.name}</h3><span className="detail-rarity-line"><b className={`detail-rarity rarity-${rarityClass(selected.skin.rarity)}`}>{selected.skin.rarity}</b><i>·</i>{getCategory(selected.skin)}</span></div></div><div className="ob-fields">{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && <><label>FLOAT VALUE<input value={selected.item.float} onChange={e => updateSelected({ float: e.target.value })} inputMode="decimal" /></label><label>PAINT SEED<input value={selected.item.seed} onChange={e => updateSelected({ seed: String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)) })} inputMode="numeric" maxLength={4} placeholder="0–1000" />{getCategory(selected.skin) === 'Knives' && selected.skin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is determined by the Case Hardened paint seed.</small>}</label></>}{(selected.item.kind ?? 'skin') === 'skin' && <label className="field-wide">CUSTOM NAME<input value={selected.item.customName} onChange={e => updateSelected({ customName: e.target.value })} placeholder="Name this item..." /></label>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && <button type="button" className={`stattrak-toggle ${selected.item.stattrak ? 'enabled' : ''}`} aria-pressed={selected.item.stattrak} onClick={() => updateSelected({ stattrak: !selected.item.stattrak })}><span className="st-toggle-label">ST</span><span className="st-toggle-track"><i /></span></button>}</div>{selected.item.attachments && (selected.item.attachments.stickers.length > 0 || selected.item.attachments.charm) && <div className="attach-panel"><div className="attach-preview-row">{[...selected.item.attachments.stickers].sort((a, b) => a.slot - b.slot).map(sticker => { const name = labelForKit('sticker', sticker.kitId); const image = imageForKit('sticker', sticker.kitId); return <div className="attach-preview-item" key={sticker.slot} title={`Slot ${sticker.slot + 1}: ${name} · wear ${sticker.wear.toFixed(3)} · rotation ${sticker.rotation.toFixed(1)}° · offset ${sticker.offsetX.toFixed(2)}, ${sticker.offsetY.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>ST</span>}</div><small>{name}</small></div>})}{selected.item.attachments.charm && (() => { const charm = selected.item.attachments.charm; const name = labelForKit('charm', charm.kitId); const image = imageForKit('charm', charm.kitId); return <div className="attach-preview-item attach-preview-charm" title={`Charm: ${name} · seed ${charm.seed} · position ${charm.x.toFixed(2)}, ${charm.y.toFixed(2)}, ${charm.z.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>CH</span>}</div><small>{name}</small></div>})()}</div></div>}{(selected.item.kind ?? 'skin') !== 'skin' && <div className="imported-item-note">Imported quantity: <strong>×{selected.item.quantity ?? 1}</strong> · Attach it from a weapon’s detail panel.</div>}<div className="dialog-actions"><button className="ob-button shimmer-button remove-item-button" onClick={removeSelected}>Remove item</button><button className="ob-button shimmer-button" onClick={() => setDialog(null)}>Done</button></div></section>}
+      {dialog === 'customize' && pendingSkin && <section className="ob-dialog ob-customize-dialog"><div className="dialog-head"><div><div className="ob-kicker">NEW INVENTORY INSTANCE</div><h2>Configure <span>item.</span></h2><p>Set the finish details before importing it into your armory.</p></div><button className="dialog-close" onClick={() => setDialog('add')}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{pendingSkin.image && <img src={pendingSkin.image} alt=""/>}</div><div><small>{pendingSkin.weapon}</small><h3>{pendingSkin.name}</h3><span><b style={{ color: rarityTextColor(pendingSkin) }}>{pendingSkin.rarity}</b> · {getCategory(pendingSkin)}</span></div></div><div className="ob-fields customize-fields"><label className="field-wide float-field">FLOAT VALUE <div className="float-slider-wrap"><div className="float-slider-value"><span>{Number(pendingFloat).toFixed(5)}</span><b>{Number(pendingFloat) <= 0.07 ? 'FN' : Number(pendingFloat) <= 0.15 ? 'MW' : Number(pendingFloat) <= 0.38 ? 'FT' : Number(pendingFloat) <= 0.45 ? 'WW' : 'BS'}</b></div><input className="float-slider" type="range" min={pendingSkin.minFloat ?? 0} max={pendingSkin.maxFloat ?? 1} step="0.00001" value={Math.min(pendingSkin.maxFloat ?? 1, Math.max(pendingSkin.minFloat ?? 0, Number(pendingFloat) || 0))} style={{ background: `linear-gradient(90deg, ${Number(pendingFloat) <= 0.07 ? '#65a9e8' : Number(pendingFloat) <= 0.15 ? '#62b987' : Number(pendingFloat) <= 0.38 ? '#b6bd55' : Number(pendingFloat) <= 0.45 ? '#d99a48' : '#d65d5d'} 0%, ${Number(pendingFloat) <= 0.07 ? '#65a9e8' : Number(pendingFloat) <= 0.15 ? '#62b987' : Number(pendingFloat) <= 0.38 ? '#b6bd55' : Number(pendingFloat) <= 0.45 ? '#d99a48' : '#d65d5d'} ${((Number(pendingFloat) - (pendingSkin.minFloat ?? 0)) / ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0) || 1)) * 100}%, #303030 ${((Number(pendingFloat) - (pendingSkin.minFloat ?? 0)) / ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0) || 1)) * 100}%, #303030 100%)` }} onChange={e => setPendingFloat(Number(e.target.value).toFixed(5))}/><div className="slider-marks"><span>{(pendingSkin.minFloat ?? 0).toFixed(2)}</span><span>{((pendingSkin.minFloat ?? 0) + ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0)) * 0.25).toFixed(2)}</span><span>{((pendingSkin.minFloat ?? 0) + ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0)) * 0.5).toFixed(2)}</span><span>{((pendingSkin.minFloat ?? 0) + ((pendingSkin.maxFloat ?? 1) - (pendingSkin.minFloat ?? 0)) * 0.75).toFixed(2)}</span><span>{(pendingSkin.maxFloat ?? 1).toFixed(2)}</span></div></div><input className="custom-float-input" value={pendingFloat} onChange={e => setPendingFloat(e.target.value)} inputMode="decimal" placeholder="Custom float (0.00000–1.00000)"/></label><label>PAINT SEED<input value={pendingSeed} onChange={e => setPendingSeed(String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)))} inputMode="numeric" maxLength={4} placeholder="0–1000"/>{getCategory(pendingSkin) === 'Knives' && pendingSkin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is a Case Hardened pattern variant determined by the paint seed.</small>}</label>{getCategory(pendingSkin) !== 'Gloves' && <div className="field-label">STATTRAK™ <button type="button" className={`stattrak-toggle ${pendingStatTrak ? 'enabled' : ''}`} aria-pressed={pendingStatTrak} onClick={() => { setPendingSouvenir(false); setPendingStatTrak(v => !v) }}><span className="st-toggle-track"><i/></span></button></div>}
+{getCategory(pendingSkin) !== 'Gloves' && getCategory(pendingSkin) !== 'Knives' && <div className="field-label">SOUVENIR <button type="button" className={`stattrak-toggle ${pendingSouvenir ? 'enabled' : ''}`} aria-pressed={pendingSouvenir} onClick={() => { setPendingSouvenir(v => !v); setPendingStatTrak(false) }}><span className="st-toggle-track"><i/></span></button></div>}
+<label className="field-wide">NAME TAG<input value={pendingName} onChange={e => setPendingName(e.target.value)} placeholder="Optional name tag..." maxLength={20}/></label></div><div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('add')}>Back to catalogue</button><button className="ob-button shimmer-button" onClick={() => { const min = pendingSkin.minFloat ?? 0, max = pendingSkin.maxFloat ?? 1, value = Number(pendingFloat); if (!Number.isFinite(value) || value < min || value > max) { setNotice(`Float must be between ${min.toFixed(5)} and ${max.toFixed(5)}`); return } addSkin(pendingSkin, 1, { float: value.toFixed(5), seed: pendingSeed, stattrak: getCategory(pendingSkin) !== 'Gloves' && pendingStatTrak, souvenir: pendingSouvenir, customName: pendingName.trim() }) }}>Add to inventory <span>＋</span></button></div></section>}
+      {dialog === 'quantity' && pendingSkin && <section className="ob-dialog ob-quantity-dialog"><div className="dialog-head"><div><div className="ob-kicker">STACK QUANTITY</div><h2>Add <span>{pendingSkin.kind === 'charm' ? 'charm.' : pendingSkin.kind === 'graffiti' ? 'graffiti.' : pendingSkin.kind === 'music_kit' ? 'music kit.' : pendingSkin.kind === 'tool' ? 'tools.' : 'stickers.'}</span></h2><p>How many copies would you like to import?</p></div><button className="dialog-close" onClick={() => setDialog('add')}>×</button></div><div className="quantity-item-preview"><div className="catalogue-thumb">{pendingSkin.image && <img src={pendingSkin.image} alt=""/>}</div><div><strong>{pendingSkin.name}</strong><small><span style={{ color: rarityTextColor(pendingSkin) }}>{pendingSkin.rarity}</span> · {pendingSkin.kind}</small></div></div><div className="quantity-control"><button onClick={() => setPendingQuantity(n => Math.max(1,n-1))} aria-label="Decrease quantity">−</button><input type="number" min="1" max="999" value={pendingQuantity} onChange={e => setPendingQuantity(Math.max(1,Math.min(999,Number(e.target.value)||1)))}/><button onClick={() => setPendingQuantity(n => Math.min(999,n+1))} aria-label="Increase quantity">＋</button></div>{isStorageUnit(pendingSkin) && <div className="ob-fields"><label className="field-wide">NAME<input value={pendingName} onChange={e => setPendingName(e.target.value)} placeholder="Name the Storage Unit..." maxLength={40} /><small className="seed-hint">Name it here, as Lootline does, and CS2 offers "put in" straight away.</small></label></div>}{pendingSkin.kind === 'charm' && (pendingSkin.sealedStickerKit ?? 0) === 0 && <div className="ob-fields ob-charm-pattern"><label className="field-wide">CHARM PATTERN / SEED<input value={pendingCharmSeed} onChange={e => setPendingCharmSeed(String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)))} inputMode="numeric" maxLength={4} placeholder="0–1000" /><small className="seed-hint">Pick the pattern seed now; it is applied to the charm when you attach it.</small></label></div>}<div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('add')}>Back</button><button className="ob-button shimmer-button" onClick={() => addSkin(pendingSkin, pendingQuantity, { float: '', seed: pendingCharmSeed, stattrak: false, customName: pendingSkin.kind === 'tool' ? pendingName.trim() : '' })}>Add ×{pendingQuantity} to inventory</button></div></section>}
+      {dialog === 'detail' && selected && <section className="ob-dialog ob-detail-dialog"><div className="dialog-head"><div><h2>Item <span>details.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{selected.skin.image && <img src={selected.skin.image} alt="" />}</div><div><small>{selected.skin.weapon}</small><h3>{selected.skin.name}</h3><span className="detail-rarity-line"><b className={`detail-rarity rarity-${rarityClass(selected.skin.rarity)}`}>{selected.skin.rarity}</b><i>·</i>{getCategory(selected.skin)}</span></div></div><div className="ob-fields">{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && <><label>FLOAT VALUE<input value={selected.item.float} onChange={e => updateSelected({ float: e.target.value })} inputMode="decimal" /></label><label>PAINT SEED<input value={selected.item.seed} onChange={e => updateSelected({ seed: String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)) })} inputMode="numeric" maxLength={4} placeholder="0–1000" />{getCategory(selected.skin) === 'Knives' && selected.skin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is determined by the Case Hardened paint seed.</small>}</label></>}{(selected.item.kind ?? 'skin') === 'skin' && isAgent(selected.skin) && <label className="field-wide">AGENT MODEL PATH<input value={selected.item.modelPath ?? ''} onChange={e => updateSelected({ modelPath: e.target.value })} placeholder="models/agents/ctm_..." /><small className="seed-hint">A model already mounted in CS2; empty keeps the agent's own. It is left alone when the model does not load.</small></label>}{((selected.item.kind ?? 'skin') === 'skin' || isStorageUnit(selected.skin)) && <label className="field-wide">CUSTOM NAME<input value={selected.item.customName ?? ''} onChange={e => updateSelected({ customName: e.target.value })} placeholder={isStorageUnit(selected.skin) ? 'Label this storage unit...' : 'Name this item...'} /></label>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && <button type="button" className={`stattrak-toggle ${selected.item.stattrak ? 'enabled' : ''}`} aria-pressed={selected.item.stattrak} onClick={() => updateSelected({ stattrak: !selected.item.stattrak, souvenir: false })}><span className="st-toggle-label">ST</span><span className="st-toggle-track"><i /></span></button>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && getCategory(selected.skin) !== 'Knives' && <button type="button" className={`stattrak-toggle ${selected.item.souvenir ? 'enabled' : ''}`} aria-pressed={!!selected.item.souvenir} onClick={() => updateSelected({ souvenir: !selected.item.souvenir, stattrak: false })}><span className="st-toggle-label">SV</span><span className="st-toggle-track"><i /></span></button>}</div>{selected.item.attachments && (selected.item.attachments.stickers.length > 0 || selected.item.attachments.charm) && <div className="attach-panel"><div className="attach-preview-row">{[...selected.item.attachments.stickers].sort((a, b) => a.slot - b.slot).map(sticker => { const name = labelForKit('sticker', sticker.kitId); const image = imageForKit('sticker', sticker.kitId); return <div className="attach-preview-item" key={sticker.slot} title={`Slot ${sticker.slot + 1}: ${name} · wear ${sticker.wear.toFixed(3)} · rotation ${sticker.rotation.toFixed(1)}° · offset ${sticker.offsetX.toFixed(2)}, ${sticker.offsetY.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>ST</span>}</div><small>{name}</small></div>})}{selected.item.attachments.charm && (() => { const charm = selected.item.attachments.charm; const name = labelForKit('charm', charm.kitId); const image = imageForKit('charm', charm.kitId); return <div className="attach-preview-item attach-preview-charm" title={`Charm: ${name} · seed ${charm.seed} · position ${charm.x.toFixed(2)}, ${charm.y.toFixed(2)}, ${charm.z.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>CH</span>}</div><small>{name}</small></div>})()}</div></div>}{(selected.item.kind ?? 'skin') !== 'skin' && <div className="imported-item-note">Imported quantity: <strong>×{selected.item.quantity ?? 1}</strong> · Attach it from a weapon’s detail panel.</div>}<div className="dialog-actions">{statTrakTool && (selected.item.kind ?? 'skin') === 'skin' && selected.item.stattrak && !selected.item.souvenir && <button className="ob-button secondary" onClick={() => setDialog('swap')}>Swap StatTrak</button>}<button className="ob-button shimmer-button remove-item-button" onClick={removeSelected}>Remove item</button><button className="ob-button shimmer-button" onClick={() => setDialog(null)}>Done</button></div></section>}
+      {dialog === 'swap' && selected && <section className="ob-dialog ob-swap-dialog"><div className="dialog-head"><div><div className="ob-kicker">STATTRAK SWAP</div><h2>Swap <span>counts.</span></h2><p>Pick the item that trades its kill count with {selected.skin.name}. One StatTrak Swap Tool is used up.</p></div><button className="dialog-close" onClick={() => setDialog('detail')}>×</button></div>{(() => { const targets = items.filter(item => (item.kind ?? 'skin') === 'skin' && item.stattrak && item.instanceId !== selected.item.instanceId); if (targets.length === 0) return <p className="seed-hint">No other StatTrak item is in this profile.</p>; return <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: '10px', maxHeight: '44vh', overflowY: 'auto', marginTop: '14px' }}>{targets.map(item => { const skin = catalogueById.get(catalogueDefinitionId('skin', item.definitionId)); if (!skin) return null; return <button key={item.instanceId} style={{ background: 'none', border: '1px solid #2a2a30', borderRadius: '10px', padding: '8px', cursor: 'pointer', color: 'inherit', textAlign: 'center' }} onClick={() => swapStatTrak(item.instanceId)}><div className="catalogue-thumb">{skin.image && <img src={skin.image} alt="" loading="lazy" />}</div><small>{skin.weapon} | {skin.name}</small><small className="seed-hint">{Number(item.stattrakKills ?? 0)} kills</small></button> })}</div> })()}<div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('detail')}>Back</button></div></section>}
+      {dialog === 'open' && <section className="ob-dialog ob-open-dialog"><div className="dialog-head"><div><div className="ob-kicker">CONTAINER</div><h2>Open <span>a container.</span></h2><p>Cases, souvenir packages and crates. The drop lands in the Armory with a seven-day trade hold.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div>{lastDrop && <div className="quantity-item-preview"><div className="catalogue-thumb">{lastDrop.skin.image && <img src={lastDrop.skin.image} alt="" />}</div><div><strong>{lastDrop.skin.weapon} | {lastDrop.skin.name}</strong><small><span style={{ color: rarityTextColor(lastDrop.skin) }}>{lastDrop.skin.rarity}</span> · float {lastDrop.float.toFixed(5)} · pattern {lastDrop.seed}{lastDrop.statTrak ? ' · StatTrak' : ''}{lastDrop.souvenir ? ' · Souvenir' : ''}{lastDrop.rare ? ' · rare special' : ''}</small><small className="seed-hint">Tradable after {new Date(lastDrop.tradableAfter).toLocaleDateString()}</small></div></div>}<label className="ob-search"><span>⌙</span><input value={crateSearch} onChange={e => setCrateSearch(e.target.value)} placeholder={crateLoading ? 'Loading containers…' : 'Search containers…'} /></label><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: '10px', maxHeight: '44vh', overflowY: 'auto', marginTop: '14px' }}>{crates.filter(crate => !crateSearch.trim() || crate.name.toLowerCase().includes(crateSearch.trim().toLowerCase())).slice(0, 120).map(crate => <button key={crate.id} style={{ background: 'none', border: '1px solid #2a2a30', borderRadius: '10px', padding: '8px', cursor: 'pointer', color: 'inherit', textAlign: 'center' }} onClick={() => { const drop = openCrate(crate); if (!drop) { setNotice(`${crate.name} has no item the Armory knows`); return } setLastDrop(drop); addSkin(drop.skin, 1, { float: drop.float.toFixed(8), seed: String(drop.seed), stattrak: drop.statTrak, souvenir: drop.souvenir, customName: '', tradableAfter: drop.tradableAfter }) }}><div className="catalogue-thumb">{crate.image ? <img src={crate.image} alt="" loading="lazy" /> : <span>CS</span>}</div><small>{crate.name}</small></button>)}</div><div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog(null)}>Done</button></div></section>}
       {dialog === 'profiles' && <section className="ob-dialog ob-profiles-dialog"><div className="dialog-head"><div><h2>Manage <span>profiles.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="profile-list">{profiles.map(p => <div className={p.id === activeId ? 'profile-row current' : 'profile-row'} key={p.id}>{editingProfileId === p.id ? <div className="profile-rename"><input autoFocus value={editingProfileName} aria-label={`Rename ${p.name}`} onChange={e => setEditingProfileName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') saveProfileRename(p.id); if (e.key === 'Escape') setEditingProfileId(null) }} /><button className="profile-action-save" onClick={() => saveProfileRename(p.id)} disabled={!editingProfileName.trim()}>Save</button><button className="profile-action-cancel" onClick={() => setEditingProfileId(null)}>Cancel</button></div> : <><button className="profile-load" onClick={() => switchProfile(p.id)}><span className="profile-radio">{p.id === activeId && <i />}</span><span><strong>{p.name}</strong><small>{p.items.reduce((sum,item) => sum + (item.quantity ?? 1), 0)} items · Updated {new Date(p.updatedAt).toLocaleString()}</small></span></button><button className="profile-rename-trigger" title={`Rename ${p.name}`} aria-label={`Rename ${p.name}`} onClick={() => beginRenameProfile(p)}>✎</button><button className="profile-delete" title="Delete profile" onClick={() => deleteProfile(p.id)} disabled={profiles.length < 2}>×</button></>}</div>)}</div><div className="new-profile"><label>NEW PROFILE<input value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="e.g. Tournament setup" onKeyDown={e => { if (e.key === 'Enter') saveProfile() }} /></label><button className="ob-button shimmer-button" onClick={saveProfile} disabled={!profileName.trim()}>Create profile <span>＋</span></button></div></section>}
       {dialog === 'diagnostics' && diagnostics && <section className="ob-dialog ob-diagnostics-dialog"><div className="dialog-head"><div><div className="ob-kicker">SYSTEM HEALTH</div><h2>Diagnostics<span>.</span></h2><p>Runtime condition from the DLL status record, the Bridge, and the loader.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className={`diagnostic-summary ${conditionTone(diagnostics.condition)}`}><span className={`diagnostic-state ${conditionTone(diagnostics.condition)}`} /><strong>{diagnostics.condition}</strong><small>protocol {diagnostics.protocol} · {new Date(diagnostics.generatedAt).toLocaleTimeString()}</small><button className="ob-button secondary diagnostic-refresh" onClick={refreshDiagnostics} disabled={diagnosticsLoading}>{diagnosticsLoading ? 'Refreshing…' : 'Refresh'}</button><button className="ob-button secondary diagnostic-refresh" onClick={async () => { try { await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)); setDiagnosticsCopied(true); window.setTimeout(() => setDiagnosticsCopied(false), 2000) } catch { setDiagnosticsCopied(false) } }}>{diagnosticsCopied ? 'Copied' : 'Copy report'}</button></div><div className="diagnostic-list">{diagnostics.sources.map(source => <div key={source.id}><span className={`diagnostic-state ${conditionTone(source.condition)}`} /><span><strong>{source.label}</strong><small>{source.message}</small><small className="diagnostic-action">{source.action}</small></span><b>{source.code}</b></div>)}</div>{diagnostics.armory && <ArmoryStatePanel armory={diagnostics.armory} />}<div className="dialog-foot">Live diagnostics from the Bridge on 127.0.0.1:3210 · codes match failure-taxonomy.md</div></section>}
       {dialog === 'diagnostics' && !diagnostics && <section className="ob-dialog ob-diagnostics-dialog"><div className="dialog-head"><div><div className="ob-kicker">SYSTEM HEALTH</div><h2>Diagnostics<span>.</span></h2><p>Runtime and compatibility checks for the CS2 integration.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="diagnostic-list"><div><span className="diagnostic-state pending" /><span><strong>CS2 process detection</strong><small>Not connected · preview cannot inspect local processes</small></span><b>WAITING</b></div><div><span className="diagnostic-state online" /><span><strong>Bridge connection</strong><small>Armory inventory API is connected and persistent</small></span><b>ONLINE</b></div><div><span className="diagnostic-state pending" /><span><strong>Offsets &amp; signatures</strong><small>Version validation will report outdated definitions here</small></span><b>NOT CHECKED</b></div></div><div className="dialog-foot">{diagnosticsLoading ? 'Reading runtime status…' : 'No live diagnostics · start the launcher and the Bridge, then reopen this panel'}</div></section>}

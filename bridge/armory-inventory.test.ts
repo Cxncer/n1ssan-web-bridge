@@ -69,7 +69,37 @@ test('projects owned skin instances into the inventory document', () => {
     rarity: 5,
     customName: 'Redline #1',
     kind: 'skin',
+    // The runtime puts this in the item id so CS2 lists the newest item first.
+    createdAtMs: Date.parse(timestamp),
   })
+})
+
+test('projects a Souvenir as quality 12 with StatTrak forced off', () => {
+  const result = projectArmoryInventory(
+    armoryWith([instance({
+      customization: { float: 0.2, seed: 7, statTrak: { enabled: true, kills: 3 }, souvenir: true, customName: null },
+    })]),
+    catalogue,
+    schema,
+  )
+
+  assert.equal(result.document.items.length, 1)
+  assert.equal(result.document.items[0].quality, 12)
+  assert.equal(result.document.items[0].statTrak, false)
+})
+
+test('never projects a Souvenir on a knife', () => {
+  const result = projectArmoryInventory(
+    armoryWith([instance({
+      id: 'instance-knife',
+      definitionId: 'cs2:skin:n1ssan-knives:skin-abc',
+      customization: { float: 0.01, seed: 1, statTrak: null, souvenir: true, customName: null },
+    })]),
+    catalogue,
+    schema,
+  )
+
+  assert.equal(result.document.items[0].quality, 3)
 })
 
 test('marks StatTrak instances with quality 9 and unusual knives with quality 3', () => {
@@ -149,7 +179,7 @@ test('projects stickers and a charm as flat runtime keys on the owning instance'
 
   const projection = projectArmoryInventory(document, catalogue, schema)
 
-  assert.equal(projection.document.version, 2)
+  assert.equal(projection.document.version, 3)
   assert.equal(projection.document.inventoryRevision, document.revision)
 
   const item = projection.document.items[0]
@@ -187,4 +217,67 @@ test('projects a stacked sticker as one inventory instance per unit', () => {
   assert.equal(projection.document.items.length, 3)
   assert.deepEqual(ids, ['sticker-stack#0', 'sticker-stack#1', 'sticker-stack#2'])
   assert.equal(projection.document.items[0].stickerKit, 123)
+})
+
+test("projects Lootline's tools as plain items of their own definition", () => {
+  // The Bridge has no tool catalogue of its own: its records are the skin,
+  // sticker and charm feeds. The definitions have to come out of the projection
+  // itself, or every tool is skipped as unsupported.
+  const noToolCatalogue = buildArmoryCatalogue([])
+  const withoutCatalogue = projectArmoryInventory(
+    armoryWith([
+      instance({
+        id: 'unit-bare',
+        kind: 'tool',
+        definitionId: 'cs2:tool:external:tool-storage-unit',
+        customization: { float: null, seed: null, statTrak: null, customName: 'Bare' },
+      }),
+      instance({ id: 'pack-bare', kind: 'tool', definitionId: 'cs2:tool:external:tool-charm-detachment-pack' }),
+    ]),
+    noToolCatalogue,
+    schema,
+  )
+  const bareUnit = withoutCatalogue.document.items.find(item => item.instanceId === 'unit-bare')
+  const barePack = withoutCatalogue.document.items.find(item => item.instanceId === 'pack-bare')
+  assert.equal(withoutCatalogue.skipped.length, 0)
+  assert.equal(bareUnit?.definitionIndex, 1201)
+  assert.equal(bareUnit?.customName, 'Bare')
+  assert.equal(barePack?.definitionIndex, 4950)
+  assert.equal(barePack?.itemsCount, 3)
+
+  const toolCatalogue = buildArmoryCatalogue([
+    { id: 'tool-storage-unit', name: 'Storage Unit', type: 'Tool', rarity: 'Consumer Grade', gameDefinitionId: 1201, kind: 'tool' },
+    { id: 'tool-charm-detachment-pack', name: 'Charm Detachment Pack', type: 'Tool', rarity: 'Consumer Grade', gameDefinitionId: 4950, kind: 'tool' },
+  ])
+
+  const result = projectArmoryInventory(
+    armoryWith([
+      instance({
+        id: 'unit-1',
+        kind: 'tool',
+        definitionId: 'cs2:tool:external:tool-storage-unit',
+        customization: { float: null, seed: null, statTrak: null, customName: 'Sticker Vault' },
+      }),
+      instance({ id: 'pack-1', kind: 'tool', definitionId: 'cs2:tool:external:tool-charm-detachment-pack' }),
+    ]),
+    toolCatalogue,
+    schema,
+  )
+
+  const unit = result.document.items.find(item => item.instanceId === 'unit-1')
+  const pack = result.document.items.find(item => item.instanceId === 'pack-1')
+
+  assert.equal(unit?.definitionIndex, 1201)
+  assert.equal(unit?.kind, 'tool')
+  // The unit's label is its custom name: CS2 draws the name from
+  // m_szCustomName, so the projection has to carry it.
+  assert.equal(unit?.customName, 'Sticker Vault')
+  // Lootline dates a named unit so CS2 offers "put in" without asking for a
+  // name first; the instance's own createdAt is that date.
+  assert.equal(unit?.modificationDate, Math.floor(Date.parse(timestamp) / 1000))
+  // Nothing is stored by the Bridge: CS2 owns what is put inside a unit.
+  assert.equal(unit?.itemsCount, undefined)
+  assert.equal(pack?.definitionIndex, 4950)
+  // A Charm Detachment Pack holds three detachments.
+  assert.equal(pack?.itemsCount, 3)
 })

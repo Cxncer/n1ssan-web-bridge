@@ -10,7 +10,7 @@ export type AttachmentRarity =
 
 export interface CS2AttachmentCardProps {
   itemName: string;
-  itemType: 'Sticker' | 'Charm';
+  itemType: 'Sticker' | 'Charm' | 'Tool' | 'Graffiti' | 'Music Kit' | 'Patch' | 'Collectible';
   rarity: AttachmentRarity | string;
   imageUrl: string;
   qualityOrFinish?: string;
@@ -320,9 +320,11 @@ export const CS2AttachmentCard: React.FC<CS2AttachmentCardProps> = ({
           <span>
             QTY: <span className="cs2-att-footer-val">x{quantity}</span>
           </span>
-          <span className="cs2-att-finish-badge">
-            {qualityOrFinish || (itemType === 'Sticker' ? 'Holo' : 'Armory')}
-          </span>
+          {(qualityOrFinish || itemType === 'Sticker') && (
+            <span className="cs2-att-finish-badge">
+              {qualityOrFinish || 'Holo'}
+            </span>
+          )}
         </div>
       </div>
     </>

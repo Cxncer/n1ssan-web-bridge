@@ -94,7 +94,7 @@ test('keeps a charm pattern seed but rejects other customization on stickers and
   })
 
   assert.ok(validateArmoryDocument(document).some(error =>
-    error.includes('only skins and charms may have customization'),
+    error.includes('only skins, charms and tools may have customization'),
   ))
 
   // A charm keeps its pattern seed, and nothing else.

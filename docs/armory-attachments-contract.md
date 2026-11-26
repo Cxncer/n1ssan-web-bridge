@@ -215,6 +215,7 @@ flat and fixed-width — no nested arrays:
 {
   "version": 2,
   "attachmentsVersion": 1,
+  "containersVersion": 1,
   "profileId": "profile-1793694856473-vrmr",
   "inventoryRevision": 57,
   "items": [
@@ -232,7 +233,7 @@ flat and fixed-width — no nested arrays:
 }
 ```
 
-`version: 2` + `attachmentsVersion` let the DLL recognise a bridge that predates
+`version: 3` + `attachmentsVersion` + `containersVersion` let the DLL recognise a bridge that predates
 the feature and refuse to overwrite anything (see R6).
 
 ### 3.3 Detection channel (DLL -> bridge)

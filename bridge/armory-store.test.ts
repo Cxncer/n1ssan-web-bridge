@@ -211,3 +211,51 @@ test('allows only one concurrent write using the same revision', async (t) => {
   assert.equal(persisted.revision, 1)
   assert.ok(['First writer', 'Second writer'].includes(persisted.profiles[0].name))
 })
+
+test('converts a pre-v6.10 Storage Unit into the Storage Unit tool on read', async (t) => {
+  const fixture = await createTestDirectory()
+  t.after(fixture.cleanup)
+
+  const document = createDocument(4)
+  const now = new Date().toISOString()
+  document.profiles[0].items = [
+    {
+      id: 'unit-1',
+      definitionId: 'cs2:storage_unit:external:storage-unit',
+      kind: 'storage_unit',
+      quantity: 1,
+      customization: { float: null, seed: null, statTrak: null, customName: 'Sticker Vault' },
+      containerId: null,
+      createdAt: now,
+      updatedAt: now,
+    } as never,
+    {
+      id: 'stored-1',
+      definitionId: 'cs2:sticker:bymykel-stickers:sticker-1',
+      kind: 'sticker',
+      quantity: 2,
+      customization: null,
+      containerId: 'unit-1',
+      createdAt: now,
+      updatedAt: now,
+    } as never,
+  ]
+  await writeFile(fixture.filePath, JSON.stringify(document), 'utf8')
+
+  const store = new ArmoryStore(fixture.filePath)
+  await store.initialize()
+
+  const items = store.read().profiles[0].items
+  assert.equal(items.length, 2)
+  assert.equal(items[0].kind, 'tool')
+  assert.equal(items[0].definitionId, 'cs2:tool:external:tool-storage-unit')
+  assert.equal(items[0].customization?.customName, 'Sticker Vault')
+  assert.equal('containerId' in items[1], false)
+  assert.equal(items[1].quantity, 2)
+
+  // The conversion is written back once, so the file stops carrying the fields
+  // v6.10 removed.
+  const persisted = await readFile(fixture.filePath, 'utf8')
+  assert.equal(persisted.includes('storage_unit'), false)
+  assert.equal(persisted.includes('containerId'), false)
+})

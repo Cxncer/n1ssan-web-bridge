@@ -41,6 +41,8 @@ const catalogueSources = new Set<CatalogueSource>([
   'bymykel-keychains',
   'bymykel-graffiti',
   'bymykel-music-kits',
+  'bymykel-patches',
+  'bymykel-collectibles',
   'external',
 ])
 
@@ -72,6 +74,8 @@ function inferSource(kind: ArmoryItemKind, sourceId: string): CatalogueSource {
   if (kind === 'charm') return 'bymykel-keychains'
   if (kind === 'graffiti') return 'bymykel-graffiti'
   if (kind === 'music_kit') return 'bymykel-music-kits'
+  if (kind === 'patch') return 'bymykel-patches'
+  if (kind === 'collectible') return 'bymykel-collectibles'
   if (/^skin-[a-z0-9-]+$/i.test(sourceId)) return 'n1ssan-knives'
   if (/^\d+$/.test(sourceId)) return 'n1ssan-skins'
   return 'external'
@@ -160,7 +164,12 @@ export function toCatalogueDefinition(record: CatalogueSourceRecord): CatalogueD
     description: record.description ?? null,
     // Explicit item definition index wins; otherwise resolve the weapon/agent name.
     gameDefinitionId: positiveInteger(record.gameDefinitionId) ??
-      (kind === 'skin' ? resolveGameDefinitionId(record.weapon ?? '', record.type ?? '') : null),
+      (kind === 'skin' ? resolveGameDefinitionId(record.weapon ?? '', record.type ?? '') :
+        // A patch and a collectible ARE their definition: CS2 has one item
+        // definition per patch, pin, coin, medal and trophy (unlike a sticker,
+        // whose shared definition carries the kit id in an attribute), and
+        // ByMykel's def_index is that number.
+        kind === 'patch' || kind === 'collectible' ? positiveInteger(record.def_index) : null),
     // skins.json.paintKit and knife-skins.json.paintIndex are paint-kit identifiers.
     paintKitId: positiveInteger(rawPaintKit),
     // ByMykel def_index is the CS2 sticker-kit / keychain definition index in these feeds.

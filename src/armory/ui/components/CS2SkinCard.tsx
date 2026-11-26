@@ -18,6 +18,7 @@ export interface CS2SkinCardProps {
   imageUrl: string;
   nameTag?: string;
   isStatTrak?: boolean;
+  isSouvenir?: boolean;
   floatValue: number | null;
   seed: number | null;
   stickers?: string[];
@@ -110,6 +111,7 @@ export const CS2SkinCard: React.FC<CS2SkinCardProps> = ({
   imageUrl,
   nameTag,
   isStatTrak = false,
+  isSouvenir = false,
   floatValue,
   seed,
   stickers = [],
@@ -213,6 +215,14 @@ export const CS2SkinCard: React.FC<CS2SkinCardProps> = ({
 
           .cs2-stattrak-text {
             color: #CF6A32;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            line-height: 0.8;
+          }
+
+          .cs2-souvenir-text {
+            color: #C8A96A;
             font-size: 10px;
             font-weight: 700;
             letter-spacing: 0.4px;
@@ -385,7 +395,7 @@ export const CS2SkinCard: React.FC<CS2SkinCardProps> = ({
             </div>
           </div>
 
-          {(nameTag || isStatTrak) && (
+          {(nameTag || isStatTrak || isSouvenir) && (
             <div className="cs2-tags-row">
               {nameTag && (
                 <span
@@ -401,6 +411,14 @@ export const CS2SkinCard: React.FC<CS2SkinCardProps> = ({
                   style={{ marginLeft: nameTag ? '5px' : '0px' }}
                 >
                   ST
+                </span>
+              )}
+              {isSouvenir && (
+                <span
+                  className="cs2-souvenir-text"
+                  style={{ marginLeft: nameTag || isStatTrak ? '5px' : '0px' }}
+                >
+                  SV
                 </span>
               )}
             </div>

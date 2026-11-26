@@ -1,4 +1,5 @@
 import { toCatalogueDefinition, type CatalogueSourceRecord } from './catalogue-identity.ts'
+import { souvenirStickerKits } from './souvenir-roll.ts'
 import type {
   ArmoryDocument,
   CatalogueDefinition,
@@ -26,7 +27,13 @@ export type ArmoryInventoryItem = {
   quality: number
   rarity: number
   customName: string | null
-  kind: 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit'
+  kind: 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit' | 'tool' | 'patch' | 'collectible'
+  /**
+   * When the Armory added this instance, in milliseconds. The runtime puts it
+   * in the projected item id, because CS2 lists the inventory by id: this is
+   * what keeps Armory items on top and a newly added one ahead of the rest.
+   */
+  createdAtMs?: number
   stickerKit?: number
   /** CS2 "music id" attribute of a music kit item. */
   musicKit?: number
@@ -36,14 +43,20 @@ export type ArmoryInventoryItem = {
   sprayTint?: number
   keychain?: number
   keychainSeed?: number
+  /** CS2's "items count": a Charm Detachment Pack's three detachments. */
+  itemsCount?: number
+  /** A named Storage Unit's label date (seconds), so CS2 offers "put in" at once. */
+  modificationDate?: number
   /** A Sticker Slab's sealed sticker; the charm is invisible without it. */
   keychainSticker?: number
+  /** CS2 attribute 75, "Tradable After", in seconds; absent when it has none. */
+  tradableAfter?: number
   /** Stickers and charm, flattened: one fixed key per value. */
   [attachmentKey: string]: number | string | boolean | null | undefined
 }
 
 export type ArmoryInventoryDocument = {
-  version: 2
+  version: 3
   /** 1 = the runtime understands the flat sticker / charm keys below. */
   attachmentsVersion: 1
   generatedAt: string
@@ -106,6 +119,23 @@ const DEF_KEYCHAIN = 1355
 // and tint, so a tinted graffiti without the tint lists with no preview.
 const DEF_SPRAY_PAINT = 1349
 const DEF_MUSIC_KIT = 1314
+// Lootline's tools: the Storage Unit ("casket", 1201), a Name Tag (1200), the
+// StatTrak Swap Tool (1324) and a Charm Detachment Pack (4950). They are plain
+// items of their own definition; only the pack and a named unit carry anything
+// extra.
+const DEF_CHARM_DETACH_PACK = 4950
+const CHARM_DETACHMENTS_PER_PACK = 3
+// The four Tools-tab items, named by their canonical Armory definition id. The
+// Bridge is never handed the browser's tool catalogue, so without this the
+// projection had no definition index for a tool and skipped it as unsupported -
+// which is why an added Storage Unit or Detachment Pack never reached CS2. The
+// numbers are Lootline's own (unboxer.h 42-47) and match `catalogue.ts`.
+const TOOL_DEFINITIONS: Record<string, number> = {
+  'cs2:tool:external:tool-storage-unit': 1201,
+  'cs2:tool:external:tool-name-tag': 1200,
+  'cs2:tool:external:tool-stattrak-swap': 1324,
+  'cs2:tool:external:tool-charm-detachment-pack': 4950,
+}
 // The charges CS2 gives a freshly unsealed graffiti.
 const SPRAY_CHARGES = 50
 
@@ -135,6 +165,18 @@ function clampFloat(value: number | null | undefined, fallback: number): number 
 function rarityNumber(rarity: string | null): number {
   if (!rarity) return 4
   return RARITY_NUMBER[rarity] ?? 4
+}
+
+/**
+ * Attribute 75 "Tradable After" in seconds: CS2 shows the date on the item and
+ * refuses to trade it before then. A drop carries it; anything added by hand
+ * does not, because the Armory's items are not Valve's to hold.
+ */
+function tradableAfterSeconds(instance: InventoryItemInstance): number {
+  const raw = instance.customization?.tradableAfter
+  if (!raw) return 0
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) ? Math.max(1, Math.floor(ms / 1000)) : 0
 }
 
 /**
@@ -214,6 +256,37 @@ function attachmentFields(instance: InventoryItemInstance): Record<string, numbe
     fields.charmZ = charm.z
     if (charm.stickerKitId !== null) fields.charmSticker = charm.stickerKitId
     if (charm.highlightId !== null) fields.charmHighlight = charm.highlightId
+  }
+
+  return fields
+}
+
+/**
+ * The gold stickers a Souvenir carries, in its first free sticker slots. A
+ * sticker the player already applied in CS2 owns its slot and is never
+ * replaced; spare slots stay empty when there are not four.
+ */
+function souvenirAttachmentFields(instance: InventoryItemInstance): Record<string, number> {
+  const fields: Record<string, number> = {}
+  const kits = souvenirStickerKits(instance.id)
+  if (kits.length === 0) return fields
+
+  const taken = new Set((instance.attachments?.stickers ?? []).map(sticker => sticker.slot))
+  let slot = 0
+
+  for (const kit of kits) {
+    while (slot < 4 && taken.has(slot)) slot += 1
+    if (slot >= 4) break
+    if (!Number.isSafeInteger(kit) || kit <= 0) continue
+
+    fields[`sticker${slot}Kit`] = kit
+    fields[`sticker${slot}Wear`] = 0
+    fields[`sticker${slot}Scale`] = 1
+    fields[`sticker${slot}Rotation`] = 0
+    fields[`sticker${slot}OffsetX`] = 0
+    fields[`sticker${slot}OffsetY`] = 0
+    taken.add(slot)
+    slot += 1
   }
 
   return fields
@@ -358,6 +431,95 @@ export function projectArmoryInventory(
       continue
     }
 
+    // A tool is one game item of its own definition, exactly as Lootline adds
+    // it: a Storage Unit, a Name Tag, the StatTrak Swap Tool or a Charm
+    // Detachment Pack. Nothing is linked to anything else - CS2 keeps what is
+    // put inside a Storage Unit - so the item projects from its definition alone.
+    if (instance.kind === 'tool') {
+      const definitionIndex = entry?.definition.gameDefinitionId ?? TOOL_DEFINITIONS[instance.definitionId]
+
+      if (!definitionIndex) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: 'no CS2 definition index could be resolved',
+        })
+        continue
+      }
+
+      const customName = instance.customization?.customName?.trim() || null
+      // Lootline dates a named unit the moment it is named, because CS2 asks
+      // for a name until the unit carries a modification date (without one the
+      // game offers neither "put in" nor "look inside"). The instance's own
+      // createdAt is that moment, kept stable across projections.
+      const named = definitionIndex === 1201 && !!customName
+      const createdAt = instance.createdAt ? Date.parse(instance.createdAt) : Number.NaN
+
+      items.push({
+        instanceId: instance.id,
+        definitionId: instance.definitionId,
+        definitionIndex,
+        paintKit: 0,
+        float: 0.001,
+        seed: 0,
+        statTrak: false,
+        quality: 4,
+        rarity: 1,
+        customName,
+        kind: 'tool',
+        ...(definitionIndex === DEF_CHARM_DETACH_PACK
+          ? { itemsCount: CHARM_DETACHMENTS_PER_PACK }
+          : {}),
+        ...(named && Number.isFinite(createdAt)
+          ? { modificationDate: Math.max(1, Math.floor(createdAt / 1000)) }
+          : {}),
+      })
+      continue
+    }
+
+    // A patch ("cs2:patch:bymykel-patches:patch-4550") and a collectible (a
+    // pin, coin, medal or trophy) are their own item definitions: nothing but
+    // the definition index has to travel, because CS2 stores no kit id for
+    // them the way it does for a sticker.
+    if (instance.kind === 'patch' || instance.kind === 'collectible') {
+      const definitionIndex = entry?.definition.gameDefinitionId ?? null
+
+      if (!definitionIndex) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: 'no CS2 definition index could be resolved',
+        })
+        continue
+      }
+
+      if (schemaItems && !schemaIndex.has(definitionIndex)) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: `definition ${definitionIndex} is not in the live CS2 schema`,
+        })
+        continue
+      }
+
+      for (let copy = 0; copy < copies; ++copy) {
+        items.push({
+          instanceId: copies > 1 ? `${instance.id}#${copy}` : instance.id,
+          definitionId: instance.definitionId,
+          definitionIndex,
+          paintKit: 0,
+          float: 0.001,
+          seed: 0,
+          statTrak: false,
+          quality: 4,
+          rarity: rarityNumber(entry?.definition.rarity ?? null),
+          customName: null,
+          kind: instance.kind,
+        })
+      }
+      continue
+    }
+
     if (!entry) {
       skipped.push({
         instanceId: instance.id,
@@ -410,7 +572,11 @@ export function projectArmoryInventory(
     }
 
     const customization = instance.customization
-    const statTrak = customization?.statTrak?.enabled === true
+    // A Souvenir is quality 12 and never StatTrak. Knives and gloves have no
+    // Souvenir quality (Lootline's GetBaseQuality wins for anything but a
+    // weapon), so the flag is ignored there.
+    const souvenir = customization?.souvenir === true && definitionIndex < 500
+    const statTrak = !souvenir && customization?.statTrak?.enabled === true
 
     items.push({
       instanceId: instance.id,
@@ -423,17 +589,36 @@ export function projectArmoryInventory(
       ...(statTrak
         ? { statTrakKills: Math.max(0, Math.trunc(customization?.statTrak?.kills ?? 0)) }
         : {}),
-      quality: statTrak ? 9 : definitionIndex >= 500 ? 3 : 4,
+      quality: souvenir ? 12 : statTrak ? 9 : definitionIndex >= 500 ? 3 : 4,
       rarity: rarityNumber(entry.definition.rarity),
       customName: customization?.customName?.trim() || null,
       kind: 'skin',
       ...attachmentFields(instance),
+      ...(souvenir ? souvenirAttachmentFields(instance) : {}),
+      ...(tradableAfterSeconds(instance) > 0
+        ? { tradableAfter: tradableAfterSeconds(instance) }
+        : {}),
     })
+  }
+
+  // Every item carries the moment its instance was added. CS2 orders the
+  // inventory by item id, newest first, so the runtime derives an id from this
+  // (Lootline's own ids are `ID_BASE + time` for exactly that reason).
+  const createdAtByInstance = new Map<string, number>()
+  for (const instance of profile?.items ?? []) {
+    const ms = instance.createdAt ? Date.parse(instance.createdAt) : Number.NaN
+    if (Number.isFinite(ms)) createdAtByInstance.set(instance.id, ms)
+  }
+
+  for (const item of items) {
+    const baseId = item.instanceId.split('#')[0]
+    const createdAtMs = createdAtByInstance.get(baseId)
+    if (createdAtMs !== undefined) item.createdAtMs = createdAtMs
   }
 
   return {
     document: {
-      version: 2,
+      version: 3,
       attachmentsVersion: 1,
       generatedAt: new Date().toISOString(),
       source: 'armory',

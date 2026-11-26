@@ -4,7 +4,15 @@
 import skinData from '../../skins.json'
 import knifeData from './knife-skins.json'
 
-export type ItemKind = 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit'
+export type ItemKind =
+  | 'skin'
+  | 'sticker'
+  | 'charm'
+  | 'graffiti'
+  | 'music_kit'
+  | 'tool'
+  | 'patch'
+  | 'collectible'
 
 export type Skin = {
   id: number | string
@@ -54,17 +62,67 @@ export type BaseWeapon = {
   def_index?: number
 }
 
+// Lootline's Tools tab, copied item for item: a Storage Unit (the "casket",
+// definition 1201), a Name Tag (1200), the StatTrak Swap Tool (1324) and a Charm
+// Detachment Pack (4950, three detachments). Lootline adds each one as an
+// ordinary item of that definition, so nothing here is a container: CS2 keeps
+// what the player puts inside a Storage Unit itself.
+export const DEF_STORAGE_UNIT = 1201
+export const DEF_NAME_TAG_TOOL = 1200
+export const DEF_STATTRAK_SWAP = 1324
+export const DEF_CHARM_DETACH_PACK = 4950
+
+// No fetched catalogue carries a tool, so each one brings its own artwork from
+// `public/tools/`. The cards draw `image`, and an empty one is a broken tile.
+// The pictures are the game's own tool renders (`assets/cs2_*.png`, copied in
+// unchanged), so a tool card looks like the item CS2 shows in the inventory.
+const tool = (id: string, name: string, definition: number, image: string, description: string): Skin => ({
+  id,
+  // The cards label a stacked item as "weapon | name"; a tool's family is Tool,
+  // so it reads "Tool | Storage Unit" instead of repeating the name.
+  weapon: 'Tool',
+  name,
+  type: 'Tool',
+  rarity: 'Consumer Grade',
+  color: '#b0c3d9',
+  art: 'TL',
+  image,
+  description,
+  gameDefinitionId: definition,
+  kind: 'tool',
+})
+
+export const toolsCatalogue: Skin[] = [
+  tool('tool-storage-unit', 'Storage Unit', DEF_STORAGE_UNIT, '/tools/storage-unit.png',
+    'Give it a name on the right, then put items in and take them out in CS2, like a real one.'),
+  tool('tool-name-tag', 'Name Tag', DEF_NAME_TAG_TOOL, '/tools/name-tag.png',
+    'Names one item; CS2 shows the name on the item and in the inspect screen.'),
+  tool('tool-stattrak-swap', 'StatTrak Swap Tool', DEF_STATTRAK_SWAP, '/tools/stattrak-swap.png',
+    "Swaps two StatTrak items' kill counts, like CS2's own tool."),
+  tool('tool-charm-detachment-pack', 'Charm Detachment Pack', DEF_CHARM_DETACH_PACK, '/tools/charm-detachment-pack.png',
+    'Three Charm Detachments: each one takes a charm off a weapon.'),
+]
+
+// The Storage Unit is the one tool with a label of its own.
+export const isStorageUnit = (skin: Skin) => skin.kind === 'tool' && skin.gameDefinitionId === DEF_STORAGE_UNIT
+
 export const catalogue = skinData as Skin[]
 export const knifeCatalogue = knifeData as Skin[]
 
 export const getCategory = (skin: Skin) => {
   const type = (skin.type || '').toLowerCase()
   const weapon = (skin.weapon || '').toLowerCase()
+  if (type.includes('tool')) return 'Tools'
   if (type.includes('sticker slab')) return 'Charms'
   if (type.includes('sticker')) return 'Stickers'
   if (type.includes('graffiti') || type.includes('spray')) return 'Graffiti'
   if (type.includes('music kit')) return 'Music Kits'
   if (type.includes('charm') || type.includes('keychain')) return 'Charms'
+  // Patches and collectibles (pins, coins, medals, trophies) are stock items of
+  // their own definitions, not finish variations.
+  if (type.includes('patch')) return 'Patches'
+  if (type.includes('collectible') || type.includes('pin') || type.includes('coin') ||
+      type.includes('medal') || type.includes('trophy')) return 'Collectibles'
   if (type.includes('glove') || weapon.includes('glove')) return 'Gloves'
   if (type.includes('knife') || type.includes('kniv') || type.includes('melee') || weapon.includes('knife') || weapon.includes('karambit') || weapon.includes('bayonet') || weapon.includes('dagger')) return 'Knives'
   if (type.includes('agent')) return 'Agents'

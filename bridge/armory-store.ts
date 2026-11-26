@@ -53,6 +53,46 @@ function cloneDocument(document: ArmoryDocument): ArmoryDocument {
   return structuredClone(document)
 }
 
+// v6.10 removed the Armory's own Storage Unit container model: a unit is the
+// Storage Unit tool it always was in game (definition 1201), and nothing claims
+// to sit inside one, because CS2 keeps what a player puts in it. A document
+// written before v6.10 still carries kind 'storage_unit' and containerId links,
+// so it is converted on read - an upgrade must never quarantine, or empty, an
+// inventory that was valid under the old rules.
+const STORAGE_UNIT_TOOL_DEFINITION = 'cs2:tool:external:tool-storage-unit'
+
+function migrateContainerItems(value: unknown): { document: unknown; changed: boolean } {
+  const document = value as { profiles?: unknown } | null
+  if (!document || typeof document !== 'object' || !Array.isArray(document.profiles)) {
+    return { document: value, changed: false }
+  }
+
+  let changed = false
+
+  for (const profile of document.profiles as unknown[]) {
+    const items = (profile as { items?: unknown } | null)?.items
+    if (!Array.isArray(items)) continue
+
+    for (const item of items as unknown[]) {
+      if (!item || typeof item !== 'object') continue
+      const record = item as Record<string, unknown>
+
+      if ('containerId' in record) {
+        delete record.containerId
+        changed = true
+      }
+
+      if (record.kind !== 'storage_unit') continue
+      record.kind = 'tool'
+      record.definitionId = STORAGE_UNIT_TOOL_DEFINITION
+      record.quantity = 1
+      changed = true
+    }
+  }
+
+  return { document: value, changed }
+}
+
 export class ArmoryStore {
   private document: ArmoryDocument = createEmptyDocument()
   private writeQueue: Promise<void> = Promise.resolve()
@@ -231,6 +271,7 @@ constructor(filePath: string) {
           typeof (entry as Record<string, unknown>).savedAt === 'string' &&
           (entry as Record<string, unknown>).document !== undefined,
         )
+        .map(entry => ({ ...entry, document: migrateContainerItems(entry.document).document as ArmoryDocument }))
         .filter(entry => validateArmoryDocument(entry.document).length === 0)
         .slice(0, HISTORY_LIMIT)
     } catch {
@@ -240,14 +281,23 @@ constructor(filePath: string) {
 
   private async readDocument(filePath: string): Promise<ArmoryDocument> {
     const contents = await readFile(filePath, 'utf8')
-    const parsed: unknown = JSON.parse(contents)
-    const errors = validateArmoryDocument(parsed)
+    const migrated = migrateContainerItems(JSON.parse(contents))
+    const errors = validateArmoryDocument(migrated.document)
 
     if (errors.length > 0) {
       throw new ArmoryValidationError(errors)
     }
 
-    return parsed as ArmoryDocument
+    const document = migrated.document as ArmoryDocument
+
+    // Rewrite the file once, so the primary stops carrying the fields v6.10
+    // removed instead of depending on this conversion at every start. The
+    // backup file is only read, never written from here.
+    if (migrated.changed && filePath === this.filePath) {
+      await this.persist(document, false)
+    }
+
+    return document
   }
 
   private async persist(document: ArmoryDocument, backupCurrent = true): Promise<void> {

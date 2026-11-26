@@ -15,6 +15,7 @@ import {
   knifeCatalogue,
   rarestFirst,
   skinCatalogue,
+  toolsCatalogue,
   type BaseWeapon,
   type ItemKind,
   type Skin,
@@ -63,6 +64,13 @@ const TABS: readonly Tab[] = [
   { id: 'charm', label: 'Charms' },
   { id: 'graffiti', label: 'Graffiti' },
   { id: 'music_kit', label: 'Music Kits' },
+  // Agent patches, and the collectibles CS2 also owns: pins, coins, service
+  // medals and trophies. Each is one item definition of its own.
+  { id: 'patch', label: 'Patches' },
+  { id: 'collectible', label: 'Collectibles' },
+  // Lootline's Tools tab: the Storage Unit, a Name Tag, the StatTrak Swap Tool
+  // and a Charm Detachment Pack, each one a plain item of its own definition.
+  { id: 'tool', label: 'Tools' },
 ]
 
 export type AddToInventoryDialogProps = {
@@ -133,6 +141,7 @@ export default function AddToInventoryDialog({
 
   const facetSource = useMemo<Skin[]>(() => {
     if (category === 'slab') return slabItems
+    if (category === 'tool') return toolsCatalogue
     if (category !== 'skin') return specialItems.filter(item => item.kind === category)
 
     if (skinGroup === 'knives') return knifeCatalogue
@@ -255,8 +264,10 @@ export default function AddToInventoryDialog({
       (!query || `${item.weapon} ${item.name} ${item.type} ${item.rarity}`.toLowerCase().includes(query)) &&
       matchesFilters(item)
 
-    // The Sticker Slab has its own catalogue and its own tab.
+    // The Sticker Slab has its own catalogue and its own tab; the tools are the
+    // four cards Lootline offers in its Tools tab.
     if (category === 'slab') return slabItems.filter(matches).sort(rarestFirst)
+    if (category === 'tool') return toolsCatalogue.filter(matches)
 
     return specialItems
       .filter(item => item.kind === category)
@@ -278,7 +289,8 @@ export default function AddToInventoryDialog({
   const remaining = results.length - page.length
   const models = skinGroup === 'knives' ? knifeModels : gloveModels
 
-  const loading = category === 'slab' ? slabLoading : specialLoading
+  // The tools are four static cards, so nothing is fetched for that tab.
+  const loading = category === 'tool' ? false : category === 'slab' ? slabLoading : specialLoading
   const error = category === 'slab' ? slabError : specialError
   const filterTab: FilterTab = category === 'skin'
     ? 'skins'
@@ -299,7 +311,13 @@ export default function AddToInventoryDialog({
           ? 'Search graffiti patterns, crates...'
           : category === 'music_kit'
             ? 'Search music kits...'
-            : 'Search charms...'
+            : category === 'patch'
+              ? 'Search patches, agents...'
+              : category === 'collectible'
+                ? 'Search pins, coins, medals...'
+            : category === 'tool'
+              ? 'Search tools...'
+              : 'Search charms...'
     : pickerLevel === 'root'
       ? 'Search weapons...'
       : pickerLevel === 'models'
@@ -309,6 +327,8 @@ export default function AddToInventoryDialog({
   const tabCount = (id: TabId) => {
     if (id === 'skin') return skinCatalogue.length
     if (id === 'slab') return slabItems.length
+    if (id === 'tool') return toolsCatalogue.length
+    if (id === 'sticker') return specialItems.filter(item => item.kind === 'sticker').length
 
     return specialItems.filter(item => item.kind === id).length
   }

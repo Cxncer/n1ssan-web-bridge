@@ -8,7 +8,18 @@
 
 export const ARMORY_SCHEMA_VERSION = 1 as const
 
-export type ArmoryItemKind = 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit'
+// patch: an agent patch (its own CS2 definition). collectible: a pin, coin,
+// medal or trophy (likewise one definition each, unlike a sticker whose
+// definition is shared and whose kit id lives in an attribute).
+export type ArmoryItemKind =
+  | 'skin'
+  | 'sticker'
+  | 'charm'
+  | 'graffiti'
+  | 'music_kit'
+  | 'tool'
+  | 'patch'
+  | 'collectible'
 
 export type CatalogueSource =
   | 'n1ssan-skins'
@@ -17,6 +28,8 @@ export type CatalogueSource =
   | 'bymykel-keychains'
   | 'bymykel-graffiti'
   | 'bymykel-music-kits'
+  | 'bymykel-patches'
+  | 'bymykel-collectibles'
   | 'external'
 
 export type SkinCustomization = {
@@ -26,6 +39,20 @@ export type SkinCustomization = {
     enabled: boolean
     kills: number
   } | null
+  /** A Souvenir: a skin from a souvenir package (quality 12). Never StatTrak. */
+  souvenir?: boolean
+  /**
+   * An agent's model path, when the Armory overrides the one its definition
+   * names. It has to be a model CS2 already has mounted (an agent, a workshop
+   * addon the game loaded); the runtime leaves the agent alone when it does not
+   * resolve, exactly as it does for an agent whose own model is missing.
+   */
+  modelPath?: string | null
+  /**
+   * CS2 attribute 75, "Tradable After" (ISO date). Set on a container drop, the
+   * seven days Valve puts on a new item; empty means no date.
+   */
+  tradableAfter?: string | null
   customName: string | null
 }
 
@@ -184,7 +211,8 @@ const isIsoDate = (value: unknown): value is string =>
 
 const isItemKind = (value: unknown): value is ArmoryItemKind =>
   value === 'skin' || value === 'sticker' || value === 'charm' ||
-  value === 'graffiti' || value === 'music_kit'
+  value === 'graffiti' || value === 'music_kit' || value === 'tool' ||
+  value === 'patch' || value === 'collectible'
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -370,15 +398,19 @@ export function validateArmoryDocument(value: unknown): string[] {
         errors.push(`${itemPrefix}.quantity: skins must be individual instances (quantity 1)`)
       }
 
-      // A charm carries only the pattern seed it was added with; the rest of a
-      // customization is skin-only.
-      if (item.kind === 'sticker' && item.customization !== null) {
-        errors.push(`${itemPrefix}.customization: only skins and charms may have customization`)
+      // A charm carries only the pattern seed it was added with and a tool only
+      // its label; the rest of a customization is skin-only.
+      if ((item.kind === 'sticker' || item.kind === 'graffiti' ||
+           item.kind === 'music_kit' || item.kind === 'patch' ||
+           item.kind === 'collectible') &&
+          item.customization !== null) {
+        errors.push(`${itemPrefix}.customization: only skins, charms and tools may have customization`)
       }
 
       if (item.attachments !== undefined && item.attachments !== null) {
         errors.push(...validateAttachments(item.attachments, itemPrefix))
       }
+
 
       if (item.kind === 'charm' && item.customization !== null) {
         const charmCustomization = item.customization
@@ -437,6 +469,29 @@ export function validateArmoryDocument(value: unknown): string[] {
           if (customization.customName !== null &&
               typeof customization.customName !== 'string') {
             errors.push(`${itemPrefix}.customization.customName: expected a string or null`)
+          }
+
+          if (customization.souvenir !== undefined &&
+              customization.souvenir !== null &&
+              typeof customization.souvenir !== 'boolean') {
+            errors.push(`${itemPrefix}.customization.souvenir: expected a boolean`)
+          }
+
+          if (customization.modelPath !== undefined &&
+              customization.modelPath !== null &&
+              typeof customization.modelPath !== 'string') {
+            errors.push(`${itemPrefix}.customization.modelPath: expected a string or null`)
+          }
+
+          if (customization.tradableAfter !== undefined &&
+              customization.tradableAfter !== null &&
+              !isIsoDate(customization.tradableAfter)) {
+            errors.push(`${itemPrefix}.customization.tradableAfter: expected an ISO date or null`)
+          }
+
+          const souvenirStatTrak = customization.statTrak
+          if (customization.souvenir === true && isRecord(souvenirStatTrak) && souvenirStatTrak.enabled === true) {
+            errors.push(`${itemPrefix}.customization: a Souvenir is never StatTrak`)
           }
 
           if (customization.statTrak !== null) {

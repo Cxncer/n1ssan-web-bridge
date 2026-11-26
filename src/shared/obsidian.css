@@ -333,18 +333,20 @@ body,button,input,select{font-family:'Barlow',sans-serif}
 
 
 /* Add Items — catalogue type switcher and imported non-weapon items */
-.ob-add-dialog{width:min(760px,100%)}
+.ob-add-dialog{width:min(860px,100%)}
 /* The filter sits beside the dialog, top aligned, 20px to its right. */
 /* Floating to the right of the dialog, top aligned, 20px away. */
 /* The dialog keeps its width even though the filter is positioned outside it;
    otherwise the popover would be clipped by the dialog's overflow: hidden. */
 .ob-add-with-filter{position:relative;max-width:100%}
-.ob-add-with-filter .ob-add-dialog{width:min(760px,calc(100vw - 100px))}
+.ob-add-with-filter .ob-add-dialog{width:min(860px,calc(100vw - 100px))}
 .ob-add-filter{position:absolute;left:100%;top:0;margin-left:20px;display:flex;align-items:flex-start}
 /* The panel opens to the right of its button so it never covers the dialog. */
 .ob-add-filter .filter-popover{left:60px!important;top:0!important}
 @media (max-width:1240px){.ob-add-filter .filter-popover{left:auto!important;right:60px!important}}
-.add-category-tabs{display:flex;gap:7px;padding:14px 20px 0;border-bottom:1px solid #2b342e}
+/* Nine tabs with their counts do not fit on one line in a narrow panel, so the
+   row wraps instead of clipping its last titles (6 + 3 at the default width). */
+.add-category-tabs{display:flex;flex-wrap:wrap;gap:7px;padding:14px 20px 0;border-bottom:1px solid #2b342e}
 .add-category-tabs button{position:relative;display:flex;align-items:center;gap:9px;padding:10px 13px 12px;border:0;border-bottom:2px solid transparent;background:none;color:#89968d;font-size:11px;white-space:nowrap}
 .add-category-tabs button.active{border-bottom-color:#9ab69e;color:#f0f4f0}
 .add-category-tabs button small{font:9px 'DM Mono',monospace;color:#758278}
@@ -2563,3 +2565,10 @@ body,button,input,select{font-family:'Barlow',sans-serif}
 
 /* Sticker Slab: pick the sticker sealed inside it. */
 .slab-empty{padding:18px 20px;color:#98a39d;font-size:13px}
+
+/* Storage Unit and charm detach controls, in the item detail dialog. */
+.storage-panel{display:flex;flex-direction:column;gap:8px;margin-top:14px;text-align:left}
+.storage-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 13px;border:1px solid #2f3d35;border-radius:4px;background:#161d19}
+.storage-row strong{display:block;font:500 11px 'DM Mono',monospace;letter-spacing:.3px;color:#dfe9e2}
+.storage-row small{display:block;margin-top:4px;font-size:9.5px;color:#64726a}
+.storage-row .ob-button{flex:0 0 auto}

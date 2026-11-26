@@ -15,6 +15,12 @@ export type ObsidianInventoryItem = {
   seed: string
   stattrak: boolean
   stattrakKills?: number
+  /** A Souvenir skin (quality 12); never StatTrak. */
+  souvenir?: boolean
+  /** An agent's model path override (empty/absent: the agent's own model). */
+  modelPath?: string
+  /** CS2 "Tradable After" date (ISO), set on a container drop. */
+  tradableAfter?: string
   customName: string
   /** Stickers and charm observed in CS2; dropped unless carried through here. */
   attachments?: ItemAttachments | null
@@ -71,6 +77,9 @@ export function fromArmoryDocument(document: ArmoryDocument): {
         : String(item.customization.seed),
       stattrak: item.customization?.statTrak?.enabled ?? false,
       stattrakKills: item.customization?.statTrak?.kills ?? 0,
+      souvenir: item.customization?.souvenir === true,
+      modelPath: item.customization?.modelPath ?? undefined,
+      tradableAfter: item.customization?.tradableAfter ?? undefined,
       customName: item.customization?.customName ?? '',
       attachments: item.attachments ?? null,
       createdAt: item.createdAt,
@@ -110,20 +119,37 @@ export function toArmoryDocument(
             statTrak: null,
             customName: null,
           }
-        : kind !== 'skin'
+        : kind === 'tool'
+          ? {
+              float: null,
+              seed: null,
+              statTrak: null,
+              customName: item.customName.trim() || null,
+            }
+          : kind !== 'skin'
           ? null
           : {
               float: parseFloatValue(item.float),
               seed: parseSeedValue(item.seed),
-              statTrak: item.stattrak || statTrakKills > 0
+              // A Souvenir is never StatTrak (Lootline: a souvenir package drop
+              // is never StatTrak, and neither is a picked Souvenir skin).
+              statTrak: !item.souvenir && (item.stattrak || statTrakKills > 0)
                 ? { enabled: item.stattrak, kills: statTrakKills }
                 : null,
+              ...(item.souvenir ? { souvenir: true } : {}),
+              ...(item.modelPath?.trim() ? { modelPath: item.modelPath.trim() } : {}),
+              ...(item.tradableAfter && Number.isFinite(Date.parse(item.tradableAfter))
+                ? { tradableAfter: item.tradableAfter }
+                : {}),
               customName: item.customName.trim() || null,
             }
       const hasCustomization = customization !== null && (
         customization.float !== null ||
         customization.seed !== null ||
         customization.statTrak !== null ||
+        ('souvenir' in customization && customization.souvenir === true) ||
+        ('modelPath' in customization && typeof customization.modelPath === 'string') ||
+        ('tradableAfter' in customization && typeof customization.tradableAfter === 'string') ||
         customization.customName !== null
       )
 
