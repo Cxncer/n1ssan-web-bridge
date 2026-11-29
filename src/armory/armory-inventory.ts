@@ -1,4 +1,5 @@
 import { toCatalogueDefinition, type CatalogueSourceRecord } from './catalogue-identity.ts'
+import { caseDefinitionFromId, keyDefinitionFromId } from './containers.ts'
 import { souvenirStickerKits } from './souvenir-roll.ts'
 import type {
   ArmoryDocument,
@@ -27,7 +28,9 @@ export type ArmoryInventoryItem = {
   quality: number
   rarity: number
   customName: string | null
-  kind: 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit' | 'tool' | 'patch' | 'collectible'
+  kind:
+    | 'skin' | 'sticker' | 'charm' | 'graffiti' | 'music_kit' | 'tool' | 'patch' | 'collectible'
+    | 'case' | 'key'
   /**
    * When the Armory added this instance, in milliseconds. The runtime puts it
    * in the projected item id, because CS2 lists the inventory by id: this is
@@ -119,6 +122,10 @@ const DEF_KEYCHAIN = 1355
 // and tint, so a tinted graffiti without the tint lists with no preview.
 const DEF_SPRAY_PAINT = 1349
 const DEF_MUSIC_KIT = 1314
+// CS2 has one patch tool for every patch; which patch it is lives in the
+// "sticker slot 0 id" attribute (Lootline's NewItem.stickerKit:
+// "stickers / patches / graffiti").
+const DEF_PATCH = 4609
 // Lootline's tools: the Storage Unit ("casket", 1201), a Name Tag (1200), the
 // StatTrak Swap Tool (1324) and a Charm Detachment Pack (4950). They are plain
 // items of their own definition; only the pack and a named unit carry anything
@@ -218,6 +225,25 @@ export function graffitiFromDefinitionId(
 
   const tint = match[2] ? Number(match[2]) : 0
   return { kit, tint: Number.isSafeInteger(tint) && tint > 0 ? tint : 0 }
+}
+
+/**
+ * The number behind a patch or collectible instance id. The Bridge is never
+ * handed the browser's patch or collectible catalogue, and ByMykel's id carries
+ * the same number as its `def_index` ("cs2:patch:bymykel-patches:patch-5109" ->
+ * 5109), so the projection can make the item without the catalogue - the way a
+ * sticker's kit id is read back. For a patch that number is its patch kit, not
+ * an item definition.
+ */
+export function flatItemNumberFromDefinitionId(definitionId: string): number | null {
+  const tail = definitionId.slice(definitionId.lastIndexOf(':') + 1)
+  if (!tail) return null
+
+  const match = /^(?:patch|collectible)-(\d+)$/i.exec(decodeURIComponent(tail))
+  if (!match) return null
+
+  const index = Number(match[1])
+  return Number.isSafeInteger(index) && index > 0 && index <= 65535 ? index : null
 }
 
 export function kitFromDefinitionId(definitionId: string): number | null {
@@ -477,12 +503,14 @@ export function projectArmoryInventory(
       continue
     }
 
-    // A patch ("cs2:patch:bymykel-patches:patch-4550") and a collectible (a
-    // pin, coin, medal or trophy) are their own item definitions: nothing but
-    // the definition index has to travel, because CS2 stores no kit id for
-    // them the way it does for a sticker.
-    if (instance.kind === 'patch' || instance.kind === 'collectible') {
-      const definitionIndex = entry?.definition.gameDefinitionId ?? null
+    // A case or a key is one game item of its own definition: CS2's own Unlock
+    // button opens the case, and the runtime rolls what comes out of it. The
+    // Armory only has to hand the two items to the game.
+    if (instance.kind === 'case' || instance.kind === 'key') {
+      const definitionIndex = entry?.definition.gameDefinitionId ??
+        (instance.kind === 'case'
+          ? caseDefinitionFromId(instance.definitionId)
+          : keyDefinitionFromId(instance.definitionId))
 
       if (!definitionIndex) {
         skipped.push({
@@ -515,6 +543,68 @@ export function projectArmoryInventory(
           rarity: rarityNumber(entry?.definition.rarity ?? null),
           customName: null,
           kind: instance.kind,
+        })
+      }
+      continue
+    }
+
+    // A pin, coin, medal or trophy (a collectible) IS its item definition. A
+    // patch is not: CS2 has ONE #CSGO_Tool_Patch for every patch and names which
+    // one in "sticker slot 0 id", exactly like a sticker. ByMykel's def_index for
+    // a patch is that kit id (4551 is patch_boss in the sticker-kit table), so
+    // projecting it as a definition creates whatever unrelated item holds that
+    // number - 4551 is a coin.
+    if (instance.kind === 'patch' || instance.kind === 'collectible') {
+      // The Bridge catalogue only carries skins and knives: the number comes out
+      // of the instance id, the way a sticker's kit id does. Without it every
+      // added patch and pin was skipped as unsupported.
+      const number = entry?.definition.gameDefinitionId ??
+        flatItemNumberFromDefinitionId(instance.definitionId)
+      const patchKit = instance.kind === 'patch' ? flatItemNumberFromDefinitionId(instance.definitionId) : null
+      const definitionIndex = instance.kind === 'patch' ? DEF_PATCH : number
+
+      if (instance.kind === 'patch' && !patchKit) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: 'no patch kit ID could be resolved',
+        })
+        continue
+      }
+
+      if (!definitionIndex) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: 'no CS2 definition index could be resolved',
+        })
+        continue
+      }
+
+      if (schemaItems && !schemaIndex.has(definitionIndex)) {
+        skipped.push({
+          instanceId: instance.id,
+          definitionId: instance.definitionId,
+          reason: `definition ${definitionIndex} is not in the live CS2 schema`,
+        })
+        continue
+      }
+
+      for (let copy = 0; copy < copies; ++copy) {
+        items.push({
+          instanceId: copies > 1 ? `${instance.id}#${copy}` : instance.id,
+          definitionId: instance.definitionId,
+          definitionIndex,
+          paintKit: 0,
+          float: 0.001,
+          seed: 0,
+          statTrak: false,
+          quality: 4,
+          rarity: rarityNumber(entry?.definition.rarity ?? null),
+          customName: null,
+          kind: instance.kind,
+          // A patch's identity: the same "sticker slot 0 id" a sticker carries.
+          ...(patchKit ? { stickerKit: patchKit } : {}),
         })
       }
       continue

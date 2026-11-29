@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # The bridge's own suite: contracts, stores, migration, diagnostics,
+      # attachments, the integration simulator.
+      - run: npm test
+
+      # Every definition the Armory can project must still exist in the schema,
+      # and every container drop must be a kit its weapon accepts. A definition
+      # leaving the schema makes items vanish from the grid with only a log line.
+      - run: node scripts/verify-schema.mjs

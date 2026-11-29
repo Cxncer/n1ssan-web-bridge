@@ -21,6 +21,7 @@ import {
   type Skin,
 } from '../catalogue'
 import StickerFilter, { type FilterFacet, type FilterTab } from './StickerFilter'
+import { containerCatalogueRows } from '../../containers'
 
 // How many cards the catalogue draws at once. Stickers alone number over eleven
 // thousand, so the list grows a page at a time instead of rendering all of them.
@@ -71,6 +72,9 @@ const TABS: readonly Tab[] = [
   // Lootline's Tools tab: the Storage Unit, a Name Tag, the StatTrak Swap Tool
   // and a Charm Detachment Pack, each one a plain item of its own definition.
   { id: 'tool', label: 'Tools' },
+  // Cases and their keys: added like any other item, opened by CS2 itself.
+  { id: 'case', label: 'Cases' },
+  { id: 'key', label: 'Keys' },
 ]
 
 export type AddToInventoryDialogProps = {
@@ -142,6 +146,8 @@ export default function AddToInventoryDialog({
   const facetSource = useMemo<Skin[]>(() => {
     if (category === 'slab') return slabItems
     if (category === 'tool') return toolsCatalogue
+    if (category === 'case' || category === 'key')
+      return containerCatalogueRows().filter(item => item.kind === category)
     if (category !== 'skin') return specialItems.filter(item => item.kind === category)
 
     if (skinGroup === 'knives') return knifeCatalogue
@@ -268,6 +274,8 @@ export default function AddToInventoryDialog({
     // four cards Lootline offers in its Tools tab.
     if (category === 'slab') return slabItems.filter(matches).sort(rarestFirst)
     if (category === 'tool') return toolsCatalogue.filter(matches)
+    if (category === 'case' || category === 'key')
+      return containerCatalogueRows().filter(item => item.kind === category && matches(item))
 
     return specialItems
       .filter(item => item.kind === category)
@@ -289,8 +297,10 @@ export default function AddToInventoryDialog({
   const remaining = results.length - page.length
   const models = skinGroup === 'knives' ? knifeModels : gloveModels
 
-  // The tools are four static cards, so nothing is fetched for that tab.
-  const loading = category === 'tool' ? false : category === 'slab' ? slabLoading : specialLoading
+  // The tools, cases and keys are static cards, so nothing is fetched for them.
+  const loading = category === 'tool' || category === 'case' || category === 'key'
+    ? false
+    : category === 'slab' ? slabLoading : specialLoading
   const error = category === 'slab' ? slabError : specialError
   const filterTab: FilterTab = category === 'skin'
     ? 'skins'
@@ -317,7 +327,11 @@ export default function AddToInventoryDialog({
                 ? 'Search pins, coins, medals...'
             : category === 'tool'
               ? 'Search tools...'
-              : 'Search charms...'
+              : category === 'case'
+                ? 'Search cases, souvenir packages...'
+                : category === 'key'
+                  ? 'Search keys...'
+                  : 'Search charms...'
     : pickerLevel === 'root'
       ? 'Search weapons...'
       : pickerLevel === 'models'
@@ -328,6 +342,8 @@ export default function AddToInventoryDialog({
     if (id === 'skin') return skinCatalogue.length
     if (id === 'slab') return slabItems.length
     if (id === 'tool') return toolsCatalogue.length
+    if (id === 'case' || id === 'key')
+      return containerCatalogueRows().filter(item => item.kind === id).length
     if (id === 'sticker') return specialItems.filter(item => item.kind === 'sticker').length
 
     return specialItems.filter(item => item.kind === id).length

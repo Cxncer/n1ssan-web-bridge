@@ -22,6 +22,7 @@ import liveSchemaData from '../src/armory/n1ssan-cs2-schema.json' with { type: '
 import { LoadoutProfilesStore, LoadoutValidationError, type StoredLoadoutProfile } from './loadout-profiles-store.ts'
 import { buildEquipmentAssignments, type LoadoutCatalogueItem } from '../src/armory/loadout-adapter.ts'
 import { buildArmoryCatalogue, projectArmoryInventory } from '../src/armory/armory-inventory.ts'
+import { containerRuntimeLines } from '../src/armory/containers.ts'
 import {
   buildLoadoutRuntimeCatalogue,
   projectLoadoutRuntime,
@@ -91,6 +92,9 @@ const armoryStore = new ArmoryStore(ARMORY_FILE)
 const EQUIPMENT_FILE = path.join(DATA_DIRECTORY, 'armory-equipment.json')
 const equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE)
 const ARMORY_INVENTORY_FILE = path.join(DATA_DIRECTORY, 'armory-inventory.json')
+// The drop table of every container, for the runtime's own case opening. A line
+// format: the native reader has no JSON parser.
+const ARMORY_CONTAINERS_FILE = path.join(DATA_DIRECTORY, 'armory-containers.txt')
 const MODE_FILE = path.join(DATA_DIRECTORY, 'runtime-mode.json')
 // Written when the user presses Initiate in the Armory. The native overlay shows
 // its loading pill over CS2's main menu until this file names a newer id than the
@@ -204,6 +208,8 @@ type InventoryWriteResult = {
  * runtime. Separate from Loadout; an intentionally empty active profile clears its managed set.
  */
 async function writeArmoryInventory(): Promise<InventoryWriteResult> {
+  await writeArmoryContainers()
+
   const armory = armoryStore.read()
   const projection = projectArmoryInventory(
     armory,
@@ -251,6 +257,28 @@ async function writeArmoryInventory(): Promise<InventoryWriteResult> {
     path: ARMORY_INVENTORY_FILE,
     reason: previous === contents ? 'unchanged' : 'written',
   }
+}
+
+/**
+ * Writes the containers' drop tables the runtime rolls from. Rewritten only when
+ * its bytes change, for the same reason the inventory projection is: a touched
+ * file makes the native watcher re-adopt everything.
+ */
+async function writeArmoryContainers(): Promise<void> {
+  const contents = containerRuntimeLines()
+  let previous = ''
+
+  try {
+    previous = await readFile(ARMORY_CONTAINERS_FILE, 'utf8')
+  } catch {
+    // No file yet.
+  }
+
+  if (previous === contents) return
+
+  const temporaryPath = `${ARMORY_CONTAINERS_FILE}.tmp`
+  await writeFile(temporaryPath, contents, 'utf8')
+  await rename(temporaryPath, ARMORY_CONTAINERS_FILE)
 }
 
 async function projectInventoryOrReport(): Promise<InventoryWriteResult | null> {
@@ -479,12 +507,24 @@ const STATTRAK_KILLS_FILE = ATTACHMENTS_FILE.replace(
   'armory-stattrak-kills.json',
 )
 
+// A drop the runtime created is reported as the weapon definition it came out
+// as; the Armory instance it becomes needs the catalogue definition id for that
+// finish ("cs2:skin:n1ssan-skins:<id>").
+const armoryCatalogueByFinish = new Map<string, string>()
+for (const entry of armoryCatalogue.values()) {
+  const definition = entry.definition.gameDefinitionId
+  if (!definition) continue
+  armoryCatalogueByFinish.set(`${definition}:${entry.definition.paintKitId ?? 0}`, entry.definition.id)
+}
+
 const attachmentsSync = new AttachmentsSync({
   detectionPath: ATTACHMENTS_FILE,
   ackPath: ATTACHMENTS_ACK_FILE,
   killsPath: STATTRAK_KILLS_FILE,
   read: () => armoryStore.read(),
   replace: (expectedRevision, candidate) => armoryStore.replace(expectedRevision, candidate),
+  resolveDropDefinition: (definition, paintKit) =>
+    armoryCatalogueByFinish.get(`${definition}:${paintKit}`) ?? null,
   onMerged: async () => {
     await projectInventoryOrReport()
   },

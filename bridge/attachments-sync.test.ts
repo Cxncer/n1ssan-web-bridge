@@ -370,3 +370,131 @@ test('consumes one unit when a stacked charm source uses a unit-suffixed instanc
   assert.ok(written)
   assert.equal(written.profiles[0].items.find(item => item.id === 'charm-a')?.quantity, 1)
 })
+
+test('a container opening spends the case and the key and adds the drop', async () => {
+  const document = makeDocument()
+  document.profiles[0].items.push(
+    {
+      id: 'case-a',
+      definitionId: 'cs2:case:bymykel-crates:crate-4904',
+      kind: 'case',
+      quantity: 1,
+      customization: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'key-a',
+      definitionId: 'cs2:key:bymykel-keys:key-1203',
+      kind: 'key',
+      quantity: 1,
+      customization: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  )
+
+  const directory = await mkdtemp(path.join(tmpdir(), 'n1ssan-containers-'))
+  const detectionPath = path.join(directory, 'armory-detected-attachments.json')
+  const ackPath = path.join(directory, 'armory-attachments-ack.json')
+
+  await writeFile(detectionPath, JSON.stringify({
+    profileId: 'main',
+    inventoryRevision: 4,
+    seq: 9,
+    records: [{
+      seq: 9,
+      kind: 'container_open',
+      complete: true,
+      observedAt: now,
+      container: {
+        caseInstanceId: 'case-a',
+        keyInstanceId: 'key-a',
+        dropInstanceId: 'case-drop-1',
+        definition: 7,
+        paintKit: 282,
+        rarity: 5,
+        quality: 4,
+        float: 0.31,
+        seed: 42,
+        statTrak: false,
+        souvenir: false,
+        createdAt: now,
+        tradableAfter: now,
+      },
+    }],
+  }), 'utf8')
+
+  let replaced: ArmoryDocument | null = null
+  const sync = new AttachmentsSync({
+    detectionPath,
+    ackPath,
+    read: () => document,
+    replace: async (_expected, candidate) => {
+      replaced = candidate as ArmoryDocument
+      return candidate as ArmoryDocument
+    },
+    resolveDropDefinition: (definition, paintKit) =>
+      definition === 7 && paintKit === 282 ? 'cs2:skin:n1ssan-skins:1' : null,
+  })
+
+  const result = await sync.poll()
+
+  assert.equal(result.merged, 1)
+  const items = (replaced as ArmoryDocument | null)?.profiles[0].items ?? []
+  assert.equal(items.some(item => item.id === 'case-a'), false)
+  assert.equal(items.some(item => item.id === 'key-a'), false)
+
+  const drop = items.find(item => item.id === 'case-drop-1')
+  assert.equal(drop?.definitionId, 'cs2:skin:n1ssan-skins:1')
+  assert.equal(drop?.kind, 'skin')
+  assert.equal(drop?.customization?.float, 0.31)
+  assert.equal(drop?.customization?.seed, 42)
+})
+
+test('a spent tool leaves the profile so CS2 cannot see it come back', async () => {
+  const document = makeDocument()
+  document.profiles[0].items.push({
+    id: 'detach-pack',
+    definitionId: 'cs2:tool:n1ssan-tools:charm-detachment',
+    kind: 'tool',
+    quantity: 2,
+    customization: null,
+    createdAt: now,
+    updatedAt: now,
+  })
+
+  const directory = await mkdtemp(path.join(tmpdir(), 'n1ssan-tools-'))
+  const detectionPath = path.join(directory, 'armory-detected-attachments.json')
+  const ackPath = path.join(directory, 'armory-attachments-ack.json')
+
+  await writeFile(detectionPath, JSON.stringify({
+    profileId: 'main',
+    inventoryRevision: 4,
+    seq: 7,
+    records: [{
+      seq: 7,
+      kind: 'tool_consumed',
+      complete: true,
+      observedAt: now,
+      instanceId: 'detach-pack',
+    }],
+  }), 'utf8')
+
+  let replaced: ArmoryDocument | null = null
+  const sync = new AttachmentsSync({
+    detectionPath,
+    ackPath,
+    read: () => document,
+    replace: async (_expected, candidate) => {
+      replaced = candidate as ArmoryDocument
+      return candidate as ArmoryDocument
+    },
+  })
+
+  const result = await sync.poll()
+
+  assert.equal(result.merged, 1)
+  const items = (replaced as ArmoryDocument | null)?.profiles[0].items ?? []
+  assert.equal(items.find(item => item.id === 'detach-pack')?.quantity, 1)
+})

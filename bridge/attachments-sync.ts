@@ -14,6 +14,9 @@ import { validateAttachments } from '../src/armory/contracts.ts'
 
 export type DetectedRecord = {
   seq?: unknown
+  /** `container_open` records describe a case the player opened in CS2. */
+  kind?: unknown
+  container?: unknown
   instanceId?: unknown
   projectedItemId?: unknown
   complete?: unknown
@@ -22,6 +25,74 @@ export type DetectedRecord = {
   attachments?: unknown
   consumedToolInstanceId?: unknown
   consumedToolKind?: unknown
+}
+
+/** A case opened in CS2, as the runtime reports it. */
+export type DetectedContainerOpen = {
+  caseInstanceId?: unknown
+  keyInstanceId?: unknown
+  dropInstanceId?: unknown
+  definition?: unknown
+  paintKit?: unknown
+  float?: unknown
+  seed?: unknown
+  statTrak?: unknown
+  souvenir?: unknown
+  rarity?: unknown
+  quality?: unknown
+  createdAt?: unknown
+  tradableAfter?: unknown
+}
+
+/**
+ * Takes one unit of a projected instance off the profile and returns the base id
+ * it was stored under, or null when nothing matched.
+ *
+ * Stacked tools are projected with a unit identity suffix (baseId#N) while the
+ * profile stores the stack under baseId with a quantity, so a numeric suffix
+ * inside the current stack resolves to its base. Never a different item by
+ * guess.
+ */
+function consumeProjectedUnit(
+  profile: { items: InventoryItemInstance[] },
+  instanceId: string,
+): string | null {
+  let index = profile.items.findIndex(item => item.id === instanceId)
+  let baseId = instanceId
+
+  if (index < 0) {
+    const unitMatch = /^(.*)#(\d+)$/.exec(instanceId)
+    if (unitMatch) {
+      const unitIndex = Number(unitMatch[2])
+      const baseIndex = profile.items.findIndex(item => item.id === unitMatch[1])
+      const baseItem = baseIndex >= 0 ? profile.items[baseIndex] : undefined
+
+      if (
+        baseItem &&
+        Number.isSafeInteger(unitIndex) &&
+        Number.isSafeInteger(baseItem.quantity) &&
+        baseItem.quantity > 0 &&
+        unitIndex <= baseItem.quantity
+      ) {
+        index = baseIndex
+        baseId = baseItem.id
+      }
+    }
+  }
+
+  if (index < 0) return null
+
+  const item = profile.items[index]
+  if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0) return null
+
+  if (item.quantity === 1) {
+    profile.items.splice(index, 1)
+  } else {
+    item.quantity -= 1
+    item.updatedAt = new Date().toISOString()
+  }
+
+  return baseId
 }
 
 export type DetectionDocument = {
@@ -39,6 +110,12 @@ export type AttachmentsSyncOptions = {
   killsPath?: string
   read: () => ArmoryDocument
   replace: (expectedRevision: number, candidate: unknown) => Promise<ArmoryDocument>
+  /**
+   * The Armory catalogue definition a dropped weapon definition + paint kit
+   * names. Null when the catalogue does not carry that finish, in which case the
+   * drop is kept in the game but not in the profile.
+   */
+  resolveDropDefinition?: (definition: number, paintKit: number) => string | null
   /** Called after a successful merge, e.g. to re-project the inventory. */
   onMerged?: (mergedInstanceIds: string[]) => Promise<void>
 }
@@ -208,6 +285,94 @@ export class AttachmentsSync {
         continue
       }
 
+      // A case the player opened in CS2. The runtime rolled the drop, made it in
+      // the local inventory and took the case and its key; the Armory has to
+      // follow, or the next Apply would put the case back and lose the drop.
+      if (record.kind === 'container_open') {
+        const open = isRecord(record.container) ? (record.container as DetectedContainerOpen) : null
+        if (!open) {
+          skipped += 1
+          continue
+        }
+
+        const dropInstanceId =
+          typeof open.dropInstanceId === 'string' ? open.dropInstanceId.trim() : ''
+        const definition = typeof open.definition === 'number' ? open.definition : 0
+        const paintKit = typeof open.paintKit === 'number' ? open.paintKit : 0
+        const definitionId = this.options.resolveDropDefinition?.(definition, paintKit) ?? null
+        const createdAt = typeof open.createdAt === 'string' && Number.isFinite(Date.parse(open.createdAt))
+          ? open.createdAt
+          : new Date().toISOString()
+
+        // One unit of the case and of the key, the way CS2 spends them.
+        const consume = (kind: 'case' | 'key', value: unknown) => {
+          const id = typeof value === 'string' ? value.trim() : ''
+          if (!id) return
+
+          const index = candidateProfile.items.findIndex(item => item.id === id && item.kind === kind)
+          if (index < 0) return
+
+          const item = candidateProfile.items[index]
+          if (Number.isSafeInteger(item.quantity) && item.quantity > 1) {
+            item.quantity -= 1
+            item.updatedAt = new Date().toISOString()
+          } else {
+            candidateProfile.items.splice(index, 1)
+          }
+        }
+
+        consume('case', open.caseInstanceId)
+        consume('key', open.keyInstanceId)
+
+        if (!dropInstanceId || !definitionId) {
+          // The case and key are spent either way; the drop stays in the game as
+          // a native item the catalogue cannot describe.
+          skipped += 1
+          continue
+        }
+
+        // A replayed record must not add the same drop twice.
+        if (!candidateProfile.items.some(item => item.id === dropInstanceId)) {
+          candidateProfile.items.push({
+            id: dropInstanceId,
+            definitionId,
+            kind: 'skin',
+            quantity: 1,
+            customization: {
+              float: typeof open.float === 'number' ? Math.min(1, Math.max(0, open.float)) : 0.001,
+              seed: typeof open.seed === 'number' ? Math.round(open.seed) : 0,
+              statTrak: open.statTrak === true ? { enabled: true, kills: 0 } : null,
+              souvenir: open.souvenir === true,
+              customName: null,
+              ...(typeof open.tradableAfter === 'string' && Number.isFinite(Date.parse(open.tradableAfter))
+                ? { tradableAfter: open.tradableAfter }
+                : {}),
+            },
+            createdAt,
+            updatedAt: new Date().toISOString(),
+          })
+          mergedInstanceIds.push(dropInstanceId)
+        }
+
+        continue
+      }
+
+      // A tool the runtime spent in the player's place (the Charm Detachment
+      // Pack). The instance has to leave this profile, or the next Apply hands
+      // the pack straight back and CS2's popup never sees it stay gone.
+      if (record.kind === 'tool_consumed') {
+        const spentId = typeof record.instanceId === 'string' ? record.instanceId.trim() : ''
+        const baseId = spentId ? consumeProjectedUnit(candidateProfile, spentId) : null
+
+        if (!baseId) {
+          skipped += 1
+          continue
+        }
+
+        mergedInstanceIds.push(baseId)
+        continue
+      }
+
       const instanceId = typeof record.instanceId === 'string' ? record.instanceId : ''
       const instance = instanceId
         ? candidateProfile.items.find(item => item.id === instanceId)
@@ -240,8 +405,11 @@ export class AttachmentsSync {
 
       const consumedToolId =
         typeof record.consumedToolInstanceId === 'string' ? record.consumedToolInstanceId : ''
+      // A patch is applied to an agent the same way a sticker is applied to a
+      // weapon, and the tool is used up the same way.
       const consumedToolKind =
-        record.consumedToolKind === 'sticker' || record.consumedToolKind === 'charm'
+        record.consumedToolKind === 'sticker' || record.consumedToolKind === 'charm' ||
+        record.consumedToolKind === 'patch'
           ? record.consumedToolKind
           : null
 

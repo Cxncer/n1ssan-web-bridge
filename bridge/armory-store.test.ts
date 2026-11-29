@@ -212,6 +212,56 @@ test('allows only one concurrent write using the same revision', async (t) => {
   assert.ok(['First writer', 'Second writer'].includes(persisted.profiles[0].name))
 })
 
+test('repairs a drop dated before 2000 from its trade lock and leaves real dates alone', async (t) => {
+  const fixture = await createTestDirectory()
+  t.after(fixture.cleanup)
+
+  const document = createDocument(3)
+  const savedAt = '2026-11-29T16:10:00.000Z'
+  document.profiles[0].items = [
+    {
+      id: 'case-drop-old',
+      definitionId: 'cs2:skin:n1ssan-skins:1',
+      kind: 'skin',
+      quantity: 1,
+      customization: {
+        float: 0.2,
+        seed: 7,
+        statTrak: null,
+        souvenir: true,
+        tradableAfter: '2026-12-06T16:04:28Z',
+        customName: null,
+      },
+      attachments: null,
+      createdAt: '1970-01-01T03:10:30Z',
+      updatedAt: savedAt,
+    },
+    {
+      id: 'skin-real',
+      definitionId: 'cs2:skin:n1ssan-skins:2',
+      kind: 'skin',
+      quantity: 1,
+      customization: { float: 0.1, seed: 1, statTrak: null, customName: null },
+      attachments: null,
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: savedAt,
+    },
+  ] as never
+  await writeFile(fixture.filePath, JSON.stringify(document), 'utf8')
+
+  const store = new ArmoryStore(fixture.filePath)
+  await store.initialize()
+
+  const items = store.read().profiles[0].items
+  assert.equal(items[0].createdAt, '2026-11-29T16:04:28.000Z')
+  assert.equal(items[1].createdAt, '2026-11-20T10:00:00.000Z')
+
+  // The repair is written back once, so the profile stops carrying 1970.
+  const persisted = JSON.parse(await readFile(fixture.filePath, 'utf8'))
+  assert.equal(persisted.profiles[0].items[0].createdAt, '2026-11-29T16:04:28.000Z')
+  assert.equal(persisted.profiles[0].items[1].createdAt, '2026-11-20T10:00:00.000Z')
+})
+
 test('converts a pre-v6.10 Storage Unit into the Storage Unit tool on read', async (t) => {
   const fixture = await createTestDirectory()
   t.after(fixture.cleanup)

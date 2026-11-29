@@ -93,6 +93,7 @@ const DLL_FAILURE_ACTIONS: Record<string, string> = {
   E_CLIENT_MODULE: 'Wait for Counter-Strike 2 to finish loading, then re-inject.',
   E_BRIDGE_DIRECTORY: 'Start the Bridge from the launcher so the DLL can find its runtime directory.',
   E_FUNCTION_RESOLUTION: 'The build predates this CS2 update. Update signatures before injecting.',
+  E_SIGNATURES_STALE: 'This CS2 build is newer than the DLL: a required signature did not resolve, so nothing was hooked. Update n1ssan.',
   E_INVENTORY_RUNTIME: 'Close CS2, restart it with -allow_third_party_software, then re-inject.',
   E_FSN_HOOK: 'Another module already hooks FrameStageNotify. Close overlay software and re-inject.',
   E_MODE_WORKER: 'Restart CS2; the runtime-mode worker thread could not be created.',

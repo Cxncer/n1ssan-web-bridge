@@ -13,6 +13,8 @@ export type ItemKind =
   | 'tool'
   | 'patch'
   | 'collectible'
+  | 'case'
+  | 'key'
 
 export type Skin = {
   id: number | string
@@ -112,6 +114,9 @@ export const knifeCatalogue = knifeData as Skin[]
 export const getCategory = (skin: Skin) => {
   const type = (skin.type || '').toLowerCase()
   const weapon = (skin.weapon || '').toLowerCase()
+  // A case and a key are containers CS2 itself opens, not finish variations.
+  if (skin.kind === 'case') return 'Cases'
+  if (skin.kind === 'key') return 'Keys'
   if (type.includes('tool')) return 'Tools'
   if (type.includes('sticker slab')) return 'Charms'
   if (type.includes('sticker')) return 'Stickers'

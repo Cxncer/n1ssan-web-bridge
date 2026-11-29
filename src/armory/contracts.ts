@@ -10,7 +10,8 @@ export const ARMORY_SCHEMA_VERSION = 1 as const
 
 // patch: an agent patch (its own CS2 definition). collectible: a pin, coin,
 // medal or trophy (likewise one definition each, unlike a sticker whose
-// definition is shared and whose kit id lives in an attribute).
+// definition is shared and whose kit id lives in an attribute). case and key:
+// a container and the key that opens it, as plain items CS2 itself unlocks.
 export type ArmoryItemKind =
   | 'skin'
   | 'sticker'
@@ -20,6 +21,8 @@ export type ArmoryItemKind =
   | 'tool'
   | 'patch'
   | 'collectible'
+  | 'case'
+  | 'key'
 
 export type CatalogueSource =
   | 'n1ssan-skins'
@@ -30,6 +33,8 @@ export type CatalogueSource =
   | 'bymykel-music-kits'
   | 'bymykel-patches'
   | 'bymykel-collectibles'
+  | 'bymykel-crates'
+  | 'bymykel-keys'
   | 'external'
 
 export type SkinCustomization = {
@@ -212,7 +217,7 @@ const isIsoDate = (value: unknown): value is string =>
 const isItemKind = (value: unknown): value is ArmoryItemKind =>
   value === 'skin' || value === 'sticker' || value === 'charm' ||
   value === 'graffiti' || value === 'music_kit' || value === 'tool' ||
-  value === 'patch' || value === 'collectible'
+  value === 'patch' || value === 'collectible' || value === 'case' || value === 'key'
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -402,7 +407,8 @@ export function validateArmoryDocument(value: unknown): string[] {
       // its label; the rest of a customization is skin-only.
       if ((item.kind === 'sticker' || item.kind === 'graffiti' ||
            item.kind === 'music_kit' || item.kind === 'patch' ||
-           item.kind === 'collectible') &&
+           item.kind === 'collectible' || item.kind === 'case' ||
+           item.kind === 'key') &&
           item.customization !== null) {
         errors.push(`${itemPrefix}.customization: only skins, charms and tools may have customization`)
       }

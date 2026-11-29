@@ -93,6 +93,66 @@ function migrateContainerItems(value: unknown): { document: unknown; changed: bo
   return { document: value, changed }
 }
 
+// v7.34 of the native DLL stamped a container drop's creation time from the
+// injected process's uptime instead of the wall clock, so the Armory recorded
+// that drop as 1970-01-01 - and CS2, which orders the inventory by item id,
+// sorted it below every other item. Only records dated before 2000 are
+// repaired; a real date is left exactly as it is.
+//
+// The unboxing moment is rebuilt from what the drop still carries: the seven-day
+// trade lock is written from the same `time()` call as the date, so the date is
+// the lock minus seven days, and the save that stored the drop is the fallback.
+const EARLIEST_SANE_DATE_MS = Date.UTC(2000, 0, 1)
+const TRADE_LOCK_MS = 7 * 24 * 60 * 60 * 1000
+
+function parsedDate(value: unknown): number {
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN
+}
+
+function repairedDropDate(record: Record<string, unknown>): string {
+  const customization = record.customization
+  const tradableAfter = customization && typeof customization === 'object'
+    ? parsedDate((customization as Record<string, unknown>).tradableAfter)
+    : Number.NaN
+
+  if (Number.isFinite(tradableAfter) && tradableAfter - TRADE_LOCK_MS >= EARLIEST_SANE_DATE_MS) {
+    return new Date(tradableAfter - TRADE_LOCK_MS).toISOString()
+  }
+
+  const savedAt = parsedDate(record.updatedAt)
+
+  return new Date(
+    Number.isFinite(savedAt) && savedAt >= EARLIEST_SANE_DATE_MS ? savedAt : Date.now(),
+  ).toISOString()
+}
+
+function migrateDropTimestamps(value: unknown): { document: unknown; changed: boolean } {
+  const document = value as { profiles?: unknown } | null
+  if (!document || typeof document !== 'object' || !Array.isArray(document.profiles)) {
+    return { document: value, changed: false }
+  }
+
+  let changed = false
+
+  for (const profile of document.profiles as unknown[]) {
+    const items = (profile as { items?: unknown } | null)?.items
+    if (!Array.isArray(items)) continue
+
+    for (const item of items as unknown[]) {
+      if (!item || typeof item !== 'object') continue
+      const record = item as Record<string, unknown>
+      const createdAt = parsedDate(record.createdAt)
+
+      if (Number.isFinite(createdAt) && createdAt >= EARLIEST_SANE_DATE_MS) continue
+
+      record.createdAt = repairedDropDate(record)
+      changed = true
+    }
+  }
+
+  return { document: value, changed }
+}
+
 export class ArmoryStore {
   private document: ArmoryDocument = createEmptyDocument()
   private writeQueue: Promise<void> = Promise.resolve()
@@ -160,6 +220,10 @@ constructor(filePath: string) {
       if (expectedRevision !== this.document.revision) {
         throw new ArmoryRevisionConflictError()
       }
+
+      // A browser tab opened before the drop-date repair still holds the 1970
+      // records; this keeps a save from carrying them back in.
+      candidate = migrateDropTimestamps(candidate).document
 
       const errors = validateArmoryDocument(candidate)
       if (errors.length > 0) throw new ArmoryValidationError(errors)
@@ -271,7 +335,12 @@ constructor(filePath: string) {
           typeof (entry as Record<string, unknown>).savedAt === 'string' &&
           (entry as Record<string, unknown>).document !== undefined,
         )
-        .map(entry => ({ ...entry, document: migrateContainerItems(entry.document).document as ArmoryDocument }))
+        .map(entry => ({
+          ...entry,
+          document: migrateDropTimestamps(
+            migrateContainerItems(entry.document).document,
+          ).document as ArmoryDocument,
+        }))
         .filter(entry => validateArmoryDocument(entry.document).length === 0)
         .slice(0, HISTORY_LIMIT)
     } catch {
@@ -281,7 +350,8 @@ constructor(filePath: string) {
 
   private async readDocument(filePath: string): Promise<ArmoryDocument> {
     const contents = await readFile(filePath, 'utf8')
-    const migrated = migrateContainerItems(JSON.parse(contents))
+    const containers = migrateContainerItems(JSON.parse(contents))
+    const migrated = migrateDropTimestamps(containers.document)
     const errors = validateArmoryDocument(migrated.document)
 
     if (errors.length > 0) {
@@ -293,7 +363,7 @@ constructor(filePath: string) {
     // Rewrite the file once, so the primary stops carrying the fields v6.10
     // removed instead of depending on this conversion at every start. The
     // backup file is only read, never written from here.
-    if (migrated.changed && filePath === this.filePath) {
+    if ((containers.changed || migrated.changed) && filePath === this.filePath) {
       await this.persist(document, false)
     }
 

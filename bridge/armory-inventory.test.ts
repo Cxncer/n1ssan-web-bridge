@@ -15,6 +15,14 @@ const catalogue = buildArmoryCatalogue([
 const schema = [
   { definitionIndex: 7, compatiblePaintKitIds: [0, 282] },
   { definitionIndex: 500, compatiblePaintKitIds: [0, 38] },
+  // A pin is its own definition; every patch is the one patch tool, and the
+  // projection checks that definition against the live schema.
+  { definitionIndex: 4609, compatiblePaintKitIds: [0] },
+  { definitionIndex: 6115, compatiblePaintKitIds: [0] },
+  // A case and a key are plain items of their own definitions, which CS2
+  // unlocks itself.
+  { definitionIndex: 4904, compatiblePaintKitIds: [0] },
+  { definitionIndex: 1203, compatiblePaintKitIds: [0] },
 ]
 
 const timestamp = '2026-11-06T00:00:00.000Z'
@@ -280,4 +288,80 @@ test("projects Lootline's tools as plain items of their own definition", () => {
   assert.equal(pack?.definitionIndex, 4950)
   // A Charm Detachment Pack holds three detachments.
   assert.equal(pack?.itemsCount, 3)
+})
+
+test('projects patches and collectibles without the browser catalogue', () => {
+  // The Bridge catalogue only carries skins and knives. ByMykel's id number is
+  // the CS2 definition index, so an added patch or pin reaches the game from
+  // the instance id alone - these used to be skipped as unsupported.
+  const result = projectArmoryInventory(
+    armoryWith([
+      instance({
+        id: 'patch-1',
+        kind: 'patch',
+        definitionId: 'cs2:patch:bymykel-patches:patch-5109',
+      }),
+      instance({
+        id: 'pin-1',
+        kind: 'collectible',
+        definitionId: 'cs2:collectible:bymykel-collectibles:collectible-6115',
+      }),
+    ]),
+    buildArmoryCatalogue([]),
+    schema,
+  )
+
+  assert.equal(result.skipped.length, 0)
+
+  const patch = result.document.items.find(item => item.instanceId === 'patch-1')
+  const pin = result.document.items.find(item => item.instanceId === 'pin-1')
+
+  // A patch is the one #CSGO_Tool_Patch carrying its patch kit in "sticker
+  // slot 0 id"; ByMykel's def_index for a patch is that kit, not a definition.
+  assert.equal(patch?.definitionIndex, 4609)
+  assert.equal(patch?.stickerKit, 5109)
+  assert.equal(patch?.kind, 'patch')
+  assert.equal(patch?.paintKit, 0)
+  assert.equal(patch?.quality, 4)
+  assert.equal(pin?.definitionIndex, 6115)
+  assert.equal(pin?.kind, 'collectible')
+  assert.equal(pin?.stickerKit, undefined)
+  assert.equal(pin?.quality, 4)
+})
+
+test('skips a collectible whose definition the live schema does not list', () => {
+  const result = projectArmoryInventory(
+    armoryWith([
+      instance({ id: 'pin-missing', kind: 'collectible', definitionId: 'cs2:collectible:bymykel-collectibles:collectible-9999' }),
+    ]),
+    buildArmoryCatalogue([]),
+    schema,
+  )
+
+  assert.equal(result.document.items.length, 0)
+  assert.match(result.skipped[0].reason, /not in the live CS2 schema/)
+})
+
+test('projects cases and keys as their own item definitions', () => {
+  // The Armory no longer opens a container: it puts the case and the key in the
+  // inventory and CS2's own Unlock button does the rest.
+  const result = projectArmoryInventory(
+    armoryWith([
+      instance({ id: 'case-1', kind: 'case', definitionId: 'cs2:case:bymykel-crates:crate-4904' }),
+      instance({ id: 'key-1', kind: 'key', definitionId: 'cs2:key:bymykel-keys:key-1203' }),
+    ]),
+    buildArmoryCatalogue([]),
+    schema,
+  )
+
+  assert.equal(result.skipped.length, 0)
+
+  const caseItem = result.document.items.find(item => item.instanceId === 'case-1')
+  const keyItem = result.document.items.find(item => item.instanceId === 'key-1')
+
+  assert.equal(caseItem?.definitionIndex, 4904)
+  assert.equal(caseItem?.kind, 'case')
+  assert.equal(caseItem?.paintKit, 0)
+  assert.equal(keyItem?.definitionIndex, 1203)
+  assert.equal(keyItem?.kind, 'key')
 })
