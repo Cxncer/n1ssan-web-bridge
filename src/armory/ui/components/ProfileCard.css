@@ -33,7 +33,9 @@
     padding var(--duration) var(--spring),
     transform 0.35s var(--spring),
     box-shadow 0.45s ease;
-  will-change: width, height, border-radius, transform;
+  /* Only transform composites; hinting width/height kept a layer per card alive
+     for nothing and made every hover repaint the whole card. */
+  will-change: transform;
 }
 
 .profile-card:not(.expanded):hover {

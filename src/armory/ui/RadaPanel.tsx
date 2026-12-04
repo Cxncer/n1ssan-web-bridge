@@ -18,7 +18,7 @@
 // chrome - login, observation switch, diagnostics - keeps the Armory's own CSS.
 // Nothing here talks to the native component directly: the Bridge does.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BOMB_BOARD_KEY,
   calibrationOf,
@@ -52,6 +52,8 @@ type RadarPlayer = {
   entityIndex: number
   name: string
   team: Team
+  /** m_iCompTeammateColor, 0-4 for a side's five colours, 5 when none was read. */
+  colorIndex: number
   health: number
   isDead: boolean
   armor: number
@@ -85,6 +87,22 @@ type DiagnosticSource = { id: string; label: string; condition: string; code: st
 type RadarDiagnostics = { condition: string; generatedAt: string; sources: DiagnosticSource[] }
 
 const TONE: Record<string, string> = { READY: 'online', DEGRADED: 'degraded', STALE: 'stale', FAILED: 'offline', UNKNOWN: 'pending' }
+
+/**
+ * How many players one side has on the feed, as a counted badge.
+ *
+ * The count is the readout an observer looks at first - a 4v5 or a T side that
+ * has not been named yet is why the board looks wrong - so it is drawn larger
+ * than the map label beside it, on a team-tinted glass chip rather than as
+ * inline text.
+ */
+function TeamCount({ side, count }: { side: 'T' | 'CT'; count: number }) {
+  return <span className={`rada-team-count side-${side.toLowerCase()}`}>
+    <i className="rada-team-count-dot" aria-hidden="true" />
+    <em>{side}</em>
+    <b>{count}</b>
+  </span>
+}
 
 /** One fetch against the Bridge. Cookies ride along so a session survives. */
 async function bridgeGet<T>(path: string): Promise<{ status: number; body: T } | null> {
@@ -120,19 +138,23 @@ function mapSlugOf(map: string | undefined): string {
   return base.replace(/\.bsp$/i, '').trim().toLowerCase()
 }
 
-/** A weapon/utility glyph from /assets/icons, drawn white as the frame shows it. */
-function Glyph({ name, active = false, small = false }: { name: string; active?: boolean; small?: boolean }) {
+/**
+ * A weapon/utility/armour glyph from /assets/icons, drawn white as the frame shows it.
+ *
+ * The cards are drawn at several sizes - 24px for the primary, 15px for utility,
+ * 14px for the armour icons - so the height (and an optional width cap for the
+ * long rifles) is passed in rather than switched on a flag.
+ */
+function Glyph({ name, active = false, small = false, height, maxWidth }: { name: string; active?: boolean; small?: boolean; height?: number; maxWidth?: number }) {
   if (!name) return null
 
   return <img
-    className={[
-      'block w-auto brightness-0 invert',
-      small ? 'h-[12px]' : 'h-[13px]',
-      active ? 'opacity-100' : 'opacity-75',
-    ].join(' ')}
+    className={['block w-auto object-contain brightness-0 invert', active ? 'opacity-100' : 'opacity-75'].join(' ')}
+    style={{ height: height ?? (small ? 12 : 13), maxWidth }}
     src={`/assets/icons/${name}.svg`}
     alt=""
     title={name}
+    decoding="async"
     onError={(event) => { event.currentTarget.style.display = 'none' }}
   />
 }
@@ -156,71 +178,149 @@ function AgentPortrait({ model }: { model: string }) {
 
   if (attempt >= candidates.length) return null
 
-  return <div className="pointer-events-none absolute bottom-0 right-0 h-full w-[70px]">
-    <img
-      className="h-full w-full object-bottom object-contain drop-shadow-[0_3px_7px_rgba(0,0,0,0.5)]"
-      src={`/assets/characters/${candidates[attempt]}.png`}
-      alt=""
-      onError={() => { setAttempt((current) => current + 1) }}
-    />
-  </div>
+  // The caller owns the placement: the card anchors the face to whichever edge
+  // its side faces, so the image only has to fill that box.
+  return <img
+    className="rada-cutout h-full w-full object-bottom object-contain"
+    src={`/assets/characters/${candidates[attempt]}.png`}
+    alt=""
+    decoding="async"
+    onError={() => { setAttempt((current) => current + 1) }}
+  />
 }
 
-/** One player card: health and armour, the scoreboard line, money, weapons, face. */
+/**
+ * The five colours CS2 hands out to one side, in m_iCompTeammateColor order.
+ *
+ * These are the engine's cl_teammate_color_1..5 defaults (the CVars that drive
+ * the radar and scoreboard colours), so a card's name is the same colour that
+ * player carries in game. Index 5 is the "no colour read" case, which the feed
+ * uses when the field is missing and the game itself draws white.
+ */
+const TEAMMATE_COLORS = ['#88cef5', '#009e80', '#f1e441', '#e6802a', '#bd2c96'] as const
+
+function teammateColor(colorIndex: number): string {
+  return TEAMMATE_COLORS[colorIndex] ?? '#ffffff'
+}
+
+// Sized for reading at a glance from a stream, not for looking neat in the file.
+const SCORE_ICON = 'h-4 w-4 shrink-0 text-white/90'
+
+/** The K / A / D marks the cards were designed with. */
+function ScoreGlyph({ kind }: { kind: 'kills' | 'assists' | 'deaths' }) {
+  if (kind === 'kills') return <svg className={SCORE_ICON} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+    <circle cx="12" cy="12" r="7" />
+    <line x1="12" y1="2" x2="12" y2="6" /><line x1="12" y1="18" x2="12" y2="22" />
+    <line x1="2" y1="12" x2="6" y2="12" /><line x1="18" y1="12" x2="22" y2="12" />
+    <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+  </svg>
+
+  if (kind === 'assists') return <svg className={SCORE_ICON} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="5" y1="19" x2="15" y2="9" />
+    <polyline points="11 9 15 9 15 13" />
+    <line x1="19" y1="19" x2="9" y2="9" />
+    <polyline points="13 9 9 9 9 13" />
+  </svg>
+
+  return <svg className={SCORE_ICON} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 3a7 7 0 0 0-7 7c0 2.6 1.4 4.8 3.5 6v3h7v-3c2.1-1.2 3.5-3.4 3.5-6a7 7 0 0 0-7-7z" />
+    <circle cx="9.5" cy="10.5" r="1.3" fill="currentColor" stroke="none" />
+    <circle cx="14.5" cy="10.5" r="1.3" fill="currentColor" stroke="none" />
+    <path d="M10 19v2M12 19v2M14 19v2" />
+  </svg>
+}
+
+/**
+ * One player card, in the CT or T design.
+ *
+ * The two designs are the same card mirrored: the counter-terrorist card reads
+ * portrait, name/score/weapons, then health and money at the right edge; the
+ * terrorist card puts the face on the right and the numbers on the left. The
+ * gradient, the specular line and the portrait that overhangs the top edge are
+ * .rada-player-card / .rada-card-* in RadaPanel.css. Armour comes from the
+ * project's own kevlar and kevlar_helmet icons, and the name is drawn in the
+ * colour the player was actually given in game.
+ */
 function PlayerCard({ player }: { player: RadarPlayer }) {
   const weapons = player.weapons
   const active = weapons?.active ?? ''
-  const loadout = [
-    weapons?.primary,
-    weapons?.secondary,
-    ...(weapons?.melee ?? []),
-    ...(weapons?.utilities ?? []),
-  ].filter((name): name is string => Boolean(name))
+  const primary = weapons?.primary || (active && active !== 'knife' && active !== weapons?.secondary ? active : '')
+  const secondary = weapons?.secondary || ''
+  const knife = weapons?.melee?.[0] || 'knife'
+  const utilities = (weapons?.utilities ?? []).slice(0, 4)
+  const stats = player.stats
+  const name = player.name || `#${player.entityIndex}`
+  const mirrored = player.team === 'T'
+  const tone = player.team === 'T' ? 'rada-card-t' : player.team === 'CT' ? 'rada-card-ct' : 'rada-card-other'
+  const healthTone = player.health > 50 ? 'text-[#96ed24]' : player.health > 20 ? 'text-[#facc15]' : 'text-[#f87171]'
 
-  const nameTone = player.team === 'T'
-    ? 'text-[#d99a5c]'
-    : player.team === 'CT'
-      ? 'text-[#7cb2dd]'
-      : 'text-[#ded3c4]'
+  const health = <span className={`rada-hud-shadow font-mono text-[22px] font-bold leading-none tabular-nums ${healthTone}`} title={`${player.health} health`}>
+    {player.health}
+  </span>
 
-  const label = 'font-sans text-[9px] font-medium uppercase not-italic tracking-[0.12em] text-[#c9bfb0]'
+  // The kevlar and kevlar_helmet icons are the game's own: the second one already
+  // carries the vest, so a helmeted player shows only that, as the Armory does.
+  const armour = player.armor > 0
+    ? <Glyph name={player.hasHelmet ? 'kevlar_helmet' : 'kevlar'} height={14} active />
+    : null
 
-  return <li
-    className={[
-      'relative h-[86px] w-full overflow-hidden rounded-[10px] border border-white/10',
-      'bg-[linear-gradient(180deg,#7b6653_0%,#6d5a49_100%)]',
-      player.isDead ? 'opacity-45' : '',
-    ].join(' ')}
-  >
-    <div className="absolute inset-y-0 left-0 right-[72px] flex flex-col justify-center gap-[9px] pl-3.5">
-      {/* Scoreboard line: health, armour, then K / D / A. */}
-      <div className="flex items-center gap-3.5 font-mono text-[13px] leading-none text-[#e6dccd]">
-        <span className="flex items-center gap-1.5 text-[#9ee63a]">
-          {player.health}
-          <Glyph name="health" />
-          <Glyph name={player.hasHelmet ? 'kevlar_helmet' : 'kevlar'} small />
-        </span>
-        <span className="flex items-center gap-1"><i className={label}>K</i>{player.stats ? player.stats.kills : '—'}</span>
-        <span className="flex items-center gap-1"><i className={label}>D</i>{player.stats ? player.stats.deaths : '—'}</span>
-        <span className="flex items-center gap-1"><i className={label}>A</i>{player.stats ? player.stats.assists : '—'}</span>
-      </div>
+  const defuser = player.hasDefuser ? <Glyph name="defuser" height={15} active /> : null
+  const bomb = player.carryingBomb ? <Glyph name="c4" height={15} active={active === 'c4'} /> : null
 
-      {/* Money, then everything the player carries. */}
-      <div className="flex items-center gap-3">
-        <span className="min-w-[46px] font-mono text-[12px] leading-none text-[#eee5d8]">${player.money}</span>
-        <span className="flex flex-1 items-center gap-1.5">
-          {loadout.map((name, index) => <Glyph key={`${name}-${index}`} name={name} active={name === active} />)}
-          {player.hasDefuser && <Glyph name="defuser" active={active === 'defuser'} />}
-          {player.carryingBomb && <Glyph name="c4" active={active === 'c4'} />}
-        </span>
-      </div>
+  const utility = [
+    ...utilities.map((name, index) => <Glyph key={`${name}-${index}`} name={name} height={15} active={name === active} />),
+    ...(bomb ? [bomb] : []),
+    ...(defuser ? [defuser] : []),
+  ]
+
+  const numbers = <div className={[
+    'flex h-full shrink-0 flex-col justify-between py-2',
+    mirrored ? 'items-start pl-3.5 pr-1' : 'items-end pl-1 pr-3.5',
+  ].join(' ')}>
+    <div className="flex items-center gap-1.5 pt-0.5 leading-none">
+      {mirrored ? <>{health}{armour}</> : <>{armour}{health}</>}
+    </div>
+    <div className="rada-hud-shadow font-mono text-[17px] font-semibold leading-none tabular-nums text-[#fcf54c]">${player.money}</div>
+    <div className={`flex h-[16px] items-end gap-1.5 ${mirrored ? '' : 'justify-end'}`}>{utility}</div>
+  </div>
+
+  const identity = <div className={[
+    'flex h-full min-w-0 flex-1 flex-col justify-between py-2',
+    mirrored ? 'items-end pl-2 pr-3' : 'items-start pl-3 pr-2',
+  ].join(' ')}>
+    {/* The name owns the column, so a long one ellipses at the column's edge
+        instead of running under the health and money block beside it. */}
+    <div
+      className={`rada-hud-shadow w-full min-w-0 truncate pt-0.5 text-[19px] font-semibold leading-none ${mirrored ? 'text-right' : ''}`}
+      style={{ color: teammateColor(player.colorIndex) }}
+      title={`${name} · colour ${player.colorIndex}`}
+    >{name}</div>
+
+    <div className={`rada-hud-shadow flex w-full items-center gap-2.5 font-mono text-[14px] font-medium leading-none text-white ${mirrored ? 'justify-end' : ''}`}>
+      <span className="flex items-center gap-1" title="Kills"><ScoreGlyph kind="kills" />{stats ? stats.kills : '—'}</span>
+      <span className="flex items-center gap-1" title="Assists"><ScoreGlyph kind="assists" />{stats ? stats.assists : '—'}</span>
+      <span className="flex items-center gap-1" title="Deaths"><ScoreGlyph kind="deaths" />{stats ? stats.deaths : '—'}</span>
     </div>
 
-    <span className={`absolute right-[76px] top-[9px] max-w-[108px] truncate font-sans text-[13px] font-semibold ${nameTone}`}>
-      {player.name || `#${player.entityIndex}`}
-    </span>
+    <div className={`flex h-[24px] w-full items-end gap-1 ${mirrored ? 'justify-end' : ''}`}>
+      {primary && <Glyph name={primary} height={24} maxWidth={84} active={active === primary} />}
+      {secondary && <Glyph name={secondary} height={13} maxWidth={26} active={active === secondary} />}
+      <Glyph name={knife} height={13} maxWidth={26} active={active === knife} />
+    </div>
+  </div>
 
-    {player.model && <AgentPortrait key={player.model} model={player.model} />}
+  const face = <div className="relative h-full w-[114px] shrink-0">
+    <div className={[
+      'pointer-events-none absolute bottom-0 h-[132px] w-[136px] overflow-hidden',
+      mirrored ? '-right-1 rounded-br-[20px]' : '-left-1 rounded-bl-[20px]',
+    ].join(' ')}>
+      {player.model && <AgentPortrait key={player.model} model={player.model} />}
+    </div>
+  </div>
+
+  return <li className={['rada-player-card', tone, player.isDead ? 'is-dead' : ''].join(' ')}>
+    <span className="rada-card-gloss" aria-hidden="true" />
+    {mirrored ? <>{numbers}{identity}{face}</> : <>{face}{identity}{numbers}</>}
   </li>
 }
 
@@ -230,27 +330,67 @@ type BoardPoint = { x: number; y: number }
  * Eases the drawn positions toward the feed's, so a 10 Hz feed reads as motion
  * instead of dots stepping across the board. A new key snaps into place; a key
  * that leaves the board is dropped rather than drifting.
+ *
+ * The eased map lives in refs and the marker nodes are written directly, the
+ * same way LineSidebar eases its items. The earlier version kept the eased
+ * positions in React state, so every animation frame re-rendered the whole
+ * stage - two rosters of glass cards, their glyph images and the board - for as
+ * long as anyone was moving. Between frames a marker only changes left/top, so
+ * that is now the only thing touched.
  */
-function useEasedPoints(targets: Map<number, BoardPoint>): Map<number, BoardPoint> {
-  const [shown, setShown] = useState<Map<number, BoardPoint>>(new Map())
-  const shownRef = useRef<Map<number, BoardPoint>>(new Map())
+function useEasedMarkers(targets: Map<number, BoardPoint>) {
+  const nodesRef = useRef(new Map<number, HTMLElement>())
+  const shownRef = useRef(new Map<number, BoardPoint>())
+  const targetsRef = useRef(targets)
+  const frameRef = useRef(0)
+  const lastRef = useRef(0)
+
+  const place = useCallback((node: HTMLElement, point: BoardPoint) => {
+    node.style.left = `${point.x * 100}%`
+    node.style.top = `${point.y * 100}%`
+  }, [])
+
+  /**
+   * Marker callback ref. A marker that already has a position is placed the
+   * moment it mounts; a brand new one is placed by the next frame, which the
+   * effect below schedules before the browser paints.
+   */
+  const register = useCallback((key: number, node: HTMLElement | null) => {
+    if (!node) {
+      nodesRef.current.delete(key)
+      return
+    }
+
+    nodesRef.current.set(key, node)
+
+    const point = shownRef.current.get(key)
+    if (point) place(node, point)
+  }, [place])
 
   useEffect(() => {
-    let frame = 0
-    let last = performance.now()
+    targetsRef.current = targets
 
-    const step = (time: number) => {
-      const delta = Math.min(80, time - last)
-      last = time
+    // A new feed frame wakes the ease if it had settled.
+    if (frameRef.current !== 0) return
 
-      const next = new Map<number, BoardPoint>()
+    lastRef.current = 0
+
+    function step(time: number) {
+      const previous = lastRef.current
+      const delta = Math.min(80, time - (previous || time))
+      lastRef.current = time
+
       let moving = false
+      const shown = shownRef.current
+      const active = targetsRef.current
 
-      for (const [key, target] of targets) {
-        const current = shownRef.current.get(key)
+      for (const [key, target] of active) {
+        const node = nodesRef.current.get(key)
+        const current = shown.get(key)
 
         if (!current) {
-          next.set(key, target)
+          shown.set(key, target)
+          if (node) place(node, target)
           moving = true
           continue
         }
@@ -259,33 +399,44 @@ function useEasedPoints(targets: Map<number, BoardPoint>): Map<number, BoardPoin
         const dy = target.y - current.y
 
         if (Math.abs(dx) < 0.0004 && Math.abs(dy) < 0.0004) {
-          next.set(key, target)
+          // Snap the last fraction of a pixel so a settled marker is exact.
+          if (current.x !== target.x || current.y !== target.y) {
+            shown.set(key, target)
+            if (node) place(node, target)
+          }
           continue
         }
 
         // Frame-rate independent exponential ease: most of the gap closes in
         // about a tenth of a second, without overshooting the real position.
         const t = 1 - Math.exp(-delta / 45)
-        next.set(key, { x: current.x + dx * t, y: current.y + dy * t })
+        const next = { x: current.x + dx * t, y: current.y + dy * t }
+        shown.set(key, next)
+        if (node) place(node, next)
         moving = true
       }
 
-      shownRef.current = next
-      setShown(next)
+      // A player who left the board is dropped rather than drifting.
+      for (const key of shown.keys()) {
+        if (!active.has(key)) shown.delete(key)
+      }
 
-      if (moving) frame = requestAnimationFrame(step)
-      else frame = 0
+      frameRef.current = moving ? requestAnimationFrame(step) : 0
     }
 
-    frame = requestAnimationFrame(step)
-    return () => { if (frame) cancelAnimationFrame(frame) }
-  }, [targets])
+    frameRef.current = requestAnimationFrame(step)
+  }, [targets, place])
 
-  return shown
+  useEffect(() => () => {
+    if (frameRef.current) cancelAnimationFrame(frameRef.current)
+    frameRef.current = 0
+  }, [])
+
+  return register
 }
 
 /**
- * The stage: terrorists left, the radar in the middle, counter-terrorists right,
+ * The stage: counter-terrorists left, the radar in the middle, terrorists right,
  * as the frame lays them out. Calibration and art are loaded per map and cached
  * by the browser; the marker transform is the prototype's (a leaf pointing where
  * the player looks, 315° of shape offset plus 270° of engine yaw), kept because
@@ -295,6 +446,9 @@ function RadarStage({ players, map, bomb }: { players: RadarPlayer[]; map: strin
   const slug = mapSlugOf(map)
   const [calibration, setCalibration] = useState<MapCalibration | null>(null)
   const [artAvailable, setArtAvailable] = useState(false)
+  // Names on the board cover the map art around every marker; the switch under
+  // the board turns them off without hiding the markers themselves.
+  const [showNames, setShowNames] = useState(true)
 
   useEffect(() => {
     setCalibration(null)
@@ -372,11 +526,10 @@ function RadarStage({ players, map, bomb }: { players: RadarPlayer[]; map: strin
     return next
   }, [roster, calibration, relative, bomb])
 
-  const eased = useEasedPoints(targets)
+  const registerMarker = useEasedMarkers(targets)
 
   const markers = roster.map((player) => {
-    const point = eased.get(player.entityIndex) ?? targets.get(player.entityIndex)
-    if (!point) return null
+    if (!targets.has(player.entityIndex)) return null
 
     const yaw = typeof player.eyeYaw === 'number' ? player.eyeYaw : 0
     const side = player.team === 'T' || player.team === 'CT' ? player.team.toLowerCase() : 'other'
@@ -392,20 +545,19 @@ function RadarStage({ players, map, bomb }: { players: RadarPlayer[]; map: strin
     return <span
       key={`marker-${player.entityIndex}`}
       className="rada-marker-wrap"
-      style={{ left: `${point.x * 100}%`, top: `${point.y * 100}%` }}
+      ref={(node) => { registerMarker(player.entityIndex, node) }}
       title={!calibration && coordinate ? `${label} · ${coordinate}` : label}
     >
       <span
         className={`rada-marker side-${side}${player.isDead ? ' is-dead' : ''}`}
         style={{ transform: `translate(-50%, -50%)${rotation}` }}
       />
-      <span className="rada-marker-name">{label}</span>
+      {showNames && <span className="rada-marker-name">{label}</span>}
     </span>
   })
 
-  const bombPoint = eased.get(BOMB_BOARD_KEY) ?? targets.get(BOMB_BOARD_KEY) ?? null
-  const bombMarker = bombPoint
-    ? <span className="rada-bomb" style={{ left: `${bombPoint.x * 100}%`, top: `${bombPoint.y * 100}%` }} title="C4" />
+  const bombMarker = targets.has(BOMB_BOARD_KEY)
+    ? <span className="rada-bomb" ref={(node) => { registerMarker(BOMB_BOARD_KEY, node) }} title="C4" />
     : null
 
   // Radar art without its calibration file would put relative markers on a map
@@ -413,28 +565,46 @@ function RadarStage({ players, map, bomb }: { players: RadarPlayer[]; map: strin
   const boardArt = artAvailable && calibration !== null
   const located = markers.some((marker) => marker !== null)
 
-  return <section className="mt-4 grid items-start gap-5 rounded-[18px] bg-[linear-gradient(135deg,#575757_0%,#6c6c6c_100%)] p-6 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)_minmax(0,360px)]">
-    <ul className="order-2 flex flex-col gap-2.5 xl:order-none" aria-label="Terrorists">
-      {terrorists.map((player) => <PlayerCard key={player.entityIndex} player={player} />)}
+  return <section className="rada-stage mt-4 grid items-start gap-5 p-6 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)_minmax(0,360px)]">
+    {/* The map sits behind the glass as a blurred wash, so the panel reads as a
+        sheet over the map rather than a grey box beside it. Without art there is
+        nothing to show through, and the stage keeps its plain dark fill. */}
+    {artAvailable && slug && <div className="rada-stage-map" style={{ backgroundImage: `url(/data/${slug}/radar.png)` }} aria-hidden="true" />}
+    {/* The portrait overhangs its card by 30px, so each roster keeps that much
+        air above a card: without it one face would sit on the card behind it. */}
+    <ul className="order-2 flex flex-col gap-[32px] pt-[30px] xl:order-none" aria-label="Counter-Terrorists">
+      {counterTerrorists.map((player) => <PlayerCard key={player.entityIndex} player={player} />)}
     </ul>
 
-    <div className={`relative order-1 mx-auto aspect-square w-full max-w-[720px] xl:order-none${boardArt ? '' : ' rada-board-plain'}`}>
-      {boardArt && <img className="absolute inset-0 h-full w-full object-contain" src={`/data/${slug}/radar.png`} alt={`${slug} radar`} />}
-      {markers}
-      {bombMarker}
+    <div className="relative order-1 mx-auto w-full max-w-[720px] xl:order-none">
+      <div className={`rada-board relative aspect-square w-full${boardArt ? '' : ' rada-board-plain'}`}>
+        {boardArt && <img className="absolute inset-0 h-full w-full object-contain" src={`/data/${slug}/radar.png`} alt={`${slug} radar`} decoding="async" />}
+        {markers}
+        {bombMarker}
 
-      {!boardArt && <p className="rada-map-note">
-        {slug ? `No radar art for ${slug}; positions use its calibration` : 'Map not identified; positions are relative'}
-        {!located && ' · no player positioned yet'}
-      </p>}
-      {boardArt && !located && <p className="rada-map-note">No players observed yet</p>}
+        {!boardArt && <p className="rada-map-note">
+          {slug ? `No radar art for ${slug}; positions use its calibration` : 'Map not identified; positions are relative'}
+          {!located && ' · no player positioned yet'}
+        </p>}
+        {boardArt && !located && <p className="rada-map-note">No players observed yet</p>}
 
-      {bomb?.planted && !bomb.defused && typeof bomb.fuseSeconds === 'number' &&
-        <span className="rada-fuse">{bomb.fuseSeconds.toFixed(1)}s</span>}
+        {bomb?.planted && !bomb.defused && typeof bomb.fuseSeconds === 'number' &&
+          <span className="rada-fuse">{bomb.fuseSeconds.toFixed(1)}s</span>}
+      </div>
+
+      <label className="rada-toggle rada-map-toggle">
+        <input
+          type="checkbox"
+          checked={showNames}
+          onChange={() => { setShowNames((current) => !current) }}
+        />
+        <span className="rada-toggle-track" aria-hidden="true"><span className="rada-toggle-thumb" /></span>
+        <span className="rada-toggle-label">Names on map {showNames ? 'on' : 'off'}</span>
+      </label>
     </div>
 
-    <ul className="order-3 flex flex-col gap-2.5 xl:order-none" aria-label="Counter-Terrorists">
-      {counterTerrorists.map((player) => <PlayerCard key={player.entityIndex} player={player} />)}
+    <ul className="order-3 flex flex-col gap-[32px] pt-[30px] xl:order-none" aria-label="Terrorists">
+      {terrorists.map((player) => <PlayerCard key={player.entityIndex} player={player} />)}
     </ul>
 
     {/* Without a map name the board only shows the spread; these numbers are
@@ -651,9 +821,8 @@ export default function RadaPanel() {
           <span className="text-[10px] tracking-[0.14em] text-[#a89d90]">MAP</span>
           <b className="font-normal text-white">{mapSlugOf(state?.data?.map) || 'unknown'}</b>
           <span className="h-3 w-px bg-white/15" aria-hidden="true" />
-          <span>T {state?.summary?.teamCounts.T ?? 0}</span>
-          <span className="text-white/25">·</span>
-          <span>CT {state?.summary?.teamCounts.CT ?? 0}</span>
+          <TeamCount side="T" count={state?.summary?.teamCounts.T ?? 0} />
+          <TeamCount side="CT" count={state?.summary?.teamCounts.CT ?? 0} />
         </div>
 
         <div className="ob-rada-switch">

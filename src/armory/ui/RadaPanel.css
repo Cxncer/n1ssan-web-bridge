@@ -59,10 +59,178 @@
   color: var(--n1-warning);
 }
 
+/* ------------------------------------------------------------ team counts */
+
+/* One counted chip per side in the feed header. The number is the largest type
+   in that row on purpose: an unnamed side or a 4v5 is what an observer is
+   looking for, and it was previously the smallest thing on screen. */
+.rada-team-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.rada-team-count em {
+  font: 600 9px 'Barlow', sans-serif;
+  font-style: normal;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--n1-text-secondary);
+}
+
+.rada-team-count b {
+  font: 600 19px/1 'DM Mono', monospace;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+.rada-team-count-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rada-t);
+  box-shadow: 0 0 7px rgba(217, 154, 92, 0.7);
+}
+
+.rada-team-count.side-ct .rada-team-count-dot {
+  background: var(--rada-ct);
+  box-shadow: 0 0 7px rgba(124, 178, 221, 0.7);
+}
+
+/* ----------------------------------------------------------------- stage */
+
+/* One sheet of glass over a washed-out copy of the map, with each roster card a
+   smaller pane on top of it. The blur values are fixed (14px panel, 12px cards)
+   and never animated: on a 1440p stream or a Tauri overlay, animating
+   backdrop-filter is what costs frames, opacity and transform are cheap. */
+.rada-stage {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.35);
+  /* Prefixed first: the minifier keeps the last declaration of the pair, and
+     dropping the standard one would cost Firefox the blur entirely. */
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.1), 0 28px 64px -34px rgba(0, 0, 0, 0.8);
+}
+
+/* Everything except the map wash paints above it. */
+.rada-stage > *:not(.rada-stage-map) {
+  position: relative;
+  z-index: 1;
+}
+
+.rada-stage-map {
+  position: absolute;
+  inset: -8%;
+  background-position: center;
+  background-size: cover;
+  opacity: 0.3;
+  filter: saturate(0.75) blur(2px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ------------------------------------------------------------ player cards */
+
+/* The two card designs, mirrored and made of glass: the counter-terrorist card
+   heats blue behind the face on its left, the terrorist card orange behind the
+   face on its right. The fills are translucent so the map shows through; the
+   team tint is a touch stronger than a purely neutral glass so the two sides
+   stay distinguishable at a glance. */
+.rada-player-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 360px;
+  height: 102px;
+  margin-inline: auto;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 20px;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 30px -20px rgba(0, 0, 0, 0.85);
+}
+
+.rada-card-ct {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.3) 0%, rgba(10, 22, 51, 0.75) 100%);
+}
+
+/* Mirrored, so the lit end of the glass sits behind the face on the right. */
+.rada-card-t {
+  background: linear-gradient(225deg, rgba(234, 88, 12, 0.32) 0%, rgba(36, 12, 5, 0.72) 100%);
+}
+
+.rada-card-other {
+  background: linear-gradient(135deg, rgba(82, 82, 91, 0.34) 0%, rgba(24, 24, 27, 0.78) 100%);
+}
+
+/* The hairline of light along the top edge, inset from the corners. */
+.rada-card-gloss {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  pointer-events: none;
+}
+
+/* Eliminated: still glass, just cold and quiet - K/A/D and cash stay readable. */
+.rada-player-card.is-dead {
+  background: rgba(15, 23, 42, 0.42);
+  border-color: rgba(255, 255, 255, 0.08);
+  opacity: 0.58;
+}
+
+.rada-player-card.is-dead .rada-card-gloss { opacity: 0.35; }
+
+/* The agent cutout, lifted off the glass without a pasted-on edge. */
+.rada-cutout {
+  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.45));
+}
+
+/* HUD numbers and names over glass and map light. */
+.rada-hud-shadow {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
 /* ------------------------------------------------------------------ board */
 
 /* No map name, or no art: the board is still drawn, as a plain grid, so the
    markers always have somewhere to sit and the coordinate readout has a frame. */
+/* The board is a recessed pane: frosted, hairlined, with the art behind it. */
+.rada-board {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.45);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 2px 14px rgba(0, 0, 0, 0.45);
+}
+
+.rada-board > img {
+  opacity: 0.45;
+  filter: saturate(0.85) contrast(1.05);
+}
+
+/* Names-on-map switch under the board. */
+.rada-map-toggle {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
 .rada-board-plain {
   background:
     repeating-linear-gradient(0deg, #ffffff14 0 1px, transparent 1px 44px),
