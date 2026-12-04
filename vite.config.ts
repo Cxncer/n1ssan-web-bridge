@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -50,7 +51,7 @@ function browserSessionLifecycle(): Plugin {
 
 // Keep the existing application and Obsidian as independent HTML entry points.
 export default defineConfig({
-  plugins: [react(), browserSessionLifecycle()],
+  plugins: [react(), tailwindcss(), browserSessionLifecycle()],
   define: {
     __N1SSAN_VERSION__: JSON.stringify(appVersion),
   },

@@ -1,0 +1,18 @@
+/* Tailwind entry for the Rada screen.
+ *
+ * Only the theme tokens and the utilities are imported; Preflight is left out
+ * on purpose, because the rest of the application is styled by hand-written CSS
+ * (tokens.css, App.css) and a global reset would change every existing page.
+ * The Rada markup is the only place that uses these utilities. */
+
+@layer theme, base, components, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* The two faces the design uses: a condensed sans for names and a monospace for
+ * the readouts. Both are already loaded by the application shell. */
+@theme {
+  --font-sans: 'Barlow', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, monospace;
+}

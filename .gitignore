@@ -1,6 +1,13 @@
 # Logs
 logs
 *.log
+
+# Bridge server-side configuration. Holds the Rada administrator credential
+# (bridge/radar-auth.ts reads it); committed only as .env.example. A credential
+# in Git is a credential in every clone and in every CI log.
+.env
+.env.local
+*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

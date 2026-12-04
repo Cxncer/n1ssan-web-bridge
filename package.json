@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --import tsx --test bridge/server.test.ts bridge/armory-contract.test.ts bridge/armory.test.ts bridge/armory-store.test.ts bridge/armory-bridge-client.test.ts bridge/integration-contract.test.ts bridge/armory-equipment.test.ts bridge/armory-equipment-client.test.ts bridge/armory-loadout-adapter.test.ts bridge/integration-simulator.test.ts bridge/runtime-config.test.ts bridge/config-migration.test.ts bridge/armory-inventory.test.ts bridge/attachments-sync.test.ts bridge/diagnostics.test.ts bridge/log-replay.test.ts",
+    "test": "node --import tsx --test bridge/server.test.ts bridge/armory-contract.test.ts bridge/armory.test.ts bridge/armory-store.test.ts bridge/armory-bridge-client.test.ts bridge/integration-contract.test.ts bridge/armory-equipment.test.ts bridge/armory-equipment-client.test.ts bridge/armory-loadout-adapter.test.ts bridge/integration-simulator.test.ts bridge/runtime-config.test.ts bridge/config-migration.test.ts bridge/armory-inventory.test.ts bridge/unit-contents.test.ts bridge/attachments-sync.test.ts bridge/diagnostics.test.ts bridge/log-replay.test.ts bridge/radar-auth.test.ts bridge/radar-contract.test.ts bridge/radar-server.test.ts",
     "build:bridge": "node bridge/build.mjs",
     "build:production": "npm run build && npm run build:bridge && npm install --omit=dev --prefix ./runtime"
   },
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/express": "^5.0.6",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
@@ -31,6 +32,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.6",
     "globals": "^17.12.0",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.69.0",

@@ -1,10 +1,10 @@
 // bridge/server.ts
 import express from "express";
 import { copyFile as copyFile5, readFile as readFile6, writeFile as writeFile5, rename as rename5, mkdir as mkdir4 } from "node:fs/promises";
-import { readdirSync as readdirSync2 } from "node:fs";
-import { randomUUID } from "node:crypto";
-import path5 from "node:path";
-import os2 from "node:os";
+import { readdirSync as readdirSync3, readFileSync as readFileSync4 } from "node:fs";
+import { randomUUID as randomUUID2 } from "node:crypto";
+import path7 from "node:path";
+import os3 from "node:os";
 
 // bridge/config-migration.ts
 import { copyFile, readFile, mkdir, rm, rmdir, access, readdir, stat } from "node:fs/promises";
@@ -367,6 +367,42 @@ function migrateContainerItems(value) {
   }
   return { document: value, changed };
 }
+var EARLIEST_SANE_DATE_MS = Date.UTC(2e3, 0, 1);
+var TRADE_LOCK_MS = 7 * 24 * 60 * 60 * 1e3;
+function parsedDate(value) {
+  return typeof value === "string" ? Date.parse(value) : Number.NaN;
+}
+function repairedDropDate(record) {
+  const customization = record.customization;
+  const tradableAfter = customization && typeof customization === "object" ? parsedDate(customization.tradableAfter) : Number.NaN;
+  if (Number.isFinite(tradableAfter) && tradableAfter - TRADE_LOCK_MS >= EARLIEST_SANE_DATE_MS) {
+    return new Date(tradableAfter - TRADE_LOCK_MS).toISOString();
+  }
+  const savedAt = parsedDate(record.updatedAt);
+  return new Date(
+    Number.isFinite(savedAt) && savedAt >= EARLIEST_SANE_DATE_MS ? savedAt : Date.now()
+  ).toISOString();
+}
+function migrateDropTimestamps(value) {
+  const document = value;
+  if (!document || typeof document !== "object" || !Array.isArray(document.profiles)) {
+    return { document: value, changed: false };
+  }
+  let changed = false;
+  for (const profile of document.profiles) {
+    const items = profile?.items;
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const record = item;
+      const createdAt = parsedDate(record.createdAt);
+      if (Number.isFinite(createdAt) && createdAt >= EARLIEST_SANE_DATE_MS) continue;
+      record.createdAt = repairedDropDate(record);
+      changed = true;
+    }
+  }
+  return { document: value, changed };
+}
 var ArmoryStore = class {
   document = createEmptyDocument();
   writeQueue = Promise.resolve();
@@ -423,6 +459,7 @@ var ArmoryStore = class {
       if (expectedRevision !== this.document.revision) {
         throw new ArmoryRevisionConflictError();
       }
+      candidate = migrateDropTimestamps(candidate).document;
       const errors = validateArmoryDocument(candidate);
       if (errors.length > 0) throw new ArmoryValidationError(errors);
       if (typeof candidate !== "object" || candidate === null || candidate.revision !== expectedRevision) {
@@ -505,19 +542,25 @@ var ArmoryStore = class {
       if (!Array.isArray(entries)) return;
       this.historyEntries = entries.filter(
         (entry) => typeof entry === "object" && entry !== null && typeof entry.revision === "number" && typeof entry.savedAt === "string" && entry.document !== void 0
-      ).map((entry) => ({ ...entry, document: migrateContainerItems(entry.document).document })).filter((entry) => validateArmoryDocument(entry.document).length === 0).slice(0, HISTORY_LIMIT);
+      ).map((entry) => ({
+        ...entry,
+        document: migrateDropTimestamps(
+          migrateContainerItems(entry.document).document
+        ).document
+      })).filter((entry) => validateArmoryDocument(entry.document).length === 0).slice(0, HISTORY_LIMIT);
     } catch {
     }
   }
   async readDocument(filePath) {
     const contents = await readFile2(filePath, "utf8");
-    const migrated = migrateContainerItems(JSON.parse(contents));
+    const containers = migrateContainerItems(JSON.parse(contents));
+    const migrated = migrateDropTimestamps(containers.document);
     const errors = validateArmoryDocument(migrated.document);
     if (errors.length > 0) {
       throw new ArmoryValidationError(errors);
     }
     const document = migrated.document;
-    if (migrated.changed && filePath === this.filePath) {
+    if ((containers.changed || migrated.changed) && filePath === this.filePath) {
       await this.persist(document, false);
     }
     return document;
@@ -750,6 +793,32 @@ var ArmoryEquipmentStore = class {
 
 // bridge/attachments-sync.ts
 import { readFile as readFile4, rename as rename3, writeFile as writeFile3 } from "node:fs/promises";
+function consumeProjectedUnit(profile, instanceId) {
+  let index = profile.items.findIndex((item2) => item2.id === instanceId);
+  let baseId = instanceId;
+  if (index < 0) {
+    const unitMatch = /^(.*)#(\d+)$/.exec(instanceId);
+    if (unitMatch) {
+      const unitIndex = Number(unitMatch[2]);
+      const baseIndex = profile.items.findIndex((item2) => item2.id === unitMatch[1]);
+      const baseItem = baseIndex >= 0 ? profile.items[baseIndex] : void 0;
+      if (baseItem && Number.isSafeInteger(unitIndex) && Number.isSafeInteger(baseItem.quantity) && baseItem.quantity > 0 && unitIndex <= baseItem.quantity) {
+        index = baseIndex;
+        baseId = baseItem.id;
+      }
+    }
+  }
+  if (index < 0) return null;
+  const item = profile.items[index];
+  if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0) return null;
+  if (item.quantity === 1) {
+    profile.items.splice(index, 1);
+  } else {
+    item.quantity -= 1;
+    item.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  }
+  return baseId;
+}
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -783,13 +852,13 @@ var AttachmentsSync = class {
    * same skin continues from the count it stopped at.
    */
   async pollKills() {
-    const path6 = this.options.killsPath;
-    if (!path6 || this.runningKills) return 0;
+    const path8 = this.options.killsPath;
+    if (!path8 || this.runningKills) return 0;
     this.runningKills = true;
     try {
       let parsed;
       try {
-        parsed = JSON.parse(await readFile4(path6, "utf8"));
+        parsed = JSON.parse(await readFile4(path8, "utf8"));
       } catch {
         return 0;
       }
@@ -918,6 +987,16 @@ var AttachmentsSync = class {
           });
           mergedInstanceIds.push(dropInstanceId);
         }
+        continue;
+      }
+      if (record.kind === "tool_consumed") {
+        const spentId = typeof record.instanceId === "string" ? record.instanceId.trim() : "";
+        const baseId = spentId ? consumeProjectedUnit(candidateProfile, spentId) : null;
+        if (!baseId) {
+          skipped += 1;
+          continue;
+        }
+        mergedInstanceIds.push(baseId);
         continue;
       }
       const instanceId = typeof record.instanceId === "string" ? record.instanceId : "";
@@ -43148,21 +43227,23 @@ function projectArmoryInventory(armory, catalogue2, schemaItems) {
       const customName = instance.customization?.customName?.trim() || null;
       const named = definitionIndex2 === 1201 && !!customName;
       const createdAt = instance.createdAt ? Date.parse(instance.createdAt) : Number.NaN;
-      items.push({
-        instanceId: instance.id,
-        definitionId: instance.definitionId,
-        definitionIndex: definitionIndex2,
-        paintKit: 0,
-        float: 1e-3,
-        seed: 0,
-        statTrak: false,
-        quality: 4,
-        rarity: 1,
-        customName,
-        kind: "tool",
-        ...definitionIndex2 === DEF_CHARM_DETACH_PACK ? { itemsCount: CHARM_DETACHMENTS_PER_PACK } : {},
-        ...named && Number.isFinite(createdAt) ? { modificationDate: Math.max(1, Math.floor(createdAt / 1e3)) } : {}
-      });
+      for (let copy = 0; copy < copies; ++copy) {
+        items.push({
+          instanceId: copy === 0 ? instance.id : `${instance.id}#${copy}`,
+          definitionId: instance.definitionId,
+          definitionIndex: definitionIndex2,
+          paintKit: 0,
+          float: 1e-3,
+          seed: 0,
+          statTrak: false,
+          quality: 4,
+          rarity: 1,
+          customName,
+          kind: "tool",
+          ...definitionIndex2 === DEF_CHARM_DETACH_PACK ? { itemsCount: CHARM_DETACHMENTS_PER_PACK } : {},
+          ...named && Number.isFinite(createdAt) ? { modificationDate: Math.max(1, Math.floor(createdAt / 1e3)) } : {}
+        });
+      }
       continue;
     }
     if (instance.kind === "case" || instance.kind === "key") {
@@ -43335,6 +43416,76 @@ function projectArmoryInventory(armory, catalogue2, schemaItems) {
   };
 }
 
+// src/armory/projected-item-id.ts
+var ARMORY_ID_BASE = 0x7000000000000000n;
+var CREATED_MASK = 0xFFFFFFFFFFFFFn;
+var FNV_OFFSET_BASIS = 1469598103934665603n;
+var FNV_PRIME = 1099511628211n;
+var MASK_64 = (1n << 64n) - 1n;
+var scratch = new ArrayBuffer(4);
+var scratchView = new DataView(scratch);
+var encoder = new TextEncoder();
+function hashBytes(hash2, bytes) {
+  let value = hash2;
+  for (const byte of bytes) value = (value ^ BigInt(byte)) * FNV_PRIME & MASK_64;
+  return value;
+}
+function hashInt32(hash2, value) {
+  const number = Number(value);
+  scratchView.setInt32(0, Number.isFinite(number) ? Math.trunc(number) | 0 : 0, true);
+  return hashBytes(hash2, new Uint8Array(scratch));
+}
+function hashUint16(hash2, value) {
+  const number = Number(value);
+  scratchView.setUint16(0, Number.isFinite(number) ? Math.trunc(number) & 65535 : 0, true);
+  return hashBytes(hash2, new Uint8Array(scratch).slice(0, 2));
+}
+function projectedItemId(item) {
+  let hash2 = hashBytes(FNV_OFFSET_BASIS, encoder.encode(item.instanceId));
+  hash2 = hashUint16(hash2, item.definitionIndex);
+  hash2 = hashInt32(hash2, item.quality ?? 4);
+  hash2 = hashInt32(hash2, item.rarity ?? 4);
+  hash2 = hashInt32(hash2, item.paintKit ?? 0);
+  hash2 = hashInt32(hash2, item.seed ?? 0);
+  const wear = Number(item.float);
+  scratchView.setFloat32(0, Math.fround(Number.isFinite(wear) ? wear : 1e-3), true);
+  hash2 = hashBytes(hash2, new Uint8Array(scratch));
+  hash2 = hashInt32(hash2, item.stickerKit ?? 0);
+  hash2 = hashInt32(hash2, item.keychain ?? 0);
+  hash2 = hashInt32(hash2, item.keychainSeed ?? 0);
+  hash2 = hashInt32(hash2, item.keychainSticker ?? 0);
+  const created = BigInt(Math.max(0, Math.trunc(Number(item.createdAtMs ?? 0)))) & CREATED_MASK;
+  return (ARMORY_ID_BASE | created << 12n | hash2 & 0xFFFn).toString();
+}
+
+// src/armory/unit-contents.ts
+var STORED_ENTRY = /\{\s*"item"\s*:\s*(\d+)\s*,\s*"unit"\s*:\s*(\d+)\s*\}/g;
+function readStoredPairs(text) {
+  const pairs = [];
+  for (const match of text.matchAll(STORED_ENTRY)) {
+    const item = match[1];
+    const unit = match[2];
+    if (item && unit) pairs.push({ item, unit });
+  }
+  return pairs;
+}
+function mapStorageUnitContents(stateText, document) {
+  if (!document || !Array.isArray(document.items)) return { units: [] };
+  const instanceById = new Map(document.items.map((item) => [projectedItemId(item), item.instanceId]));
+  const units = /* @__PURE__ */ new Map();
+  for (const pair of readStoredPairs(stateText)) {
+    const unit = instanceById.get(pair.unit);
+    const item = instanceById.get(pair.item);
+    if (!unit || !item) continue;
+    const contents = units.get(unit);
+    if (contents) contents.push(item);
+    else units.set(unit, [item]);
+  }
+  return {
+    units: [...units].map(([instanceId, itemInstanceIds]) => ({ instanceId, itemInstanceIds }))
+  };
+}
+
 // src/armory/runtime-config.ts
 function buildLoadoutRuntimeCatalogue(records) {
   const index = /* @__PURE__ */ new Map();
@@ -43478,6 +43629,7 @@ var DLL_FAILURE_ACTIONS = {
   E_CLIENT_MODULE: "Wait for Counter-Strike 2 to finish loading, then re-inject.",
   E_BRIDGE_DIRECTORY: "Start the Bridge from the launcher so the DLL can find its runtime directory.",
   E_FUNCTION_RESOLUTION: "The build predates this CS2 update. Update signatures before injecting.",
+  E_SIGNATURES_STALE: "This CS2 build is newer than the DLL: a required signature did not resolve, so nothing was hooked. Update n1ssan.",
   E_INVENTORY_RUNTIME: "Close CS2, restart it with -allow_third_party_software, then re-inject.",
   E_FSN_HOOK: "Another module already hooks FrameStageNotify. Close overlay software and re-inject.",
   E_MODE_WORKER: "Restart CS2; the runtime-mode worker thread could not be created."
@@ -43910,6 +44062,516 @@ function equipmentSource(coverage, nowMs = Date.now()) {
   };
 }
 
+// bridge/env-file.ts
+import { readFileSync as readFileSync2 } from "node:fs";
+import path5 from "node:path";
+function parseEnvLines(body) {
+  const values = {};
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const withoutExport = line.startsWith("export ") ? line.slice(7).trim() : line;
+    const separator = withoutExport.indexOf("=");
+    if (separator <= 0) continue;
+    const name = withoutExport.slice(0, separator).trim();
+    if (!name) continue;
+    let value = withoutExport.slice(separator + 1).trim();
+    if (value.length >= 2) {
+      const quote = value[0];
+      if (quote === '"' || quote === "'") {
+        if (value[value.length - 1] === quote) value = value.slice(1, -1);
+      }
+    }
+    values[name] = value;
+  }
+  return values;
+}
+function loadEnvFile(filePath) {
+  let body;
+  try {
+    body = readFileSync2(filePath, "utf8");
+  } catch {
+    return null;
+  }
+  const values = parseEnvLines(body);
+  const keys = [];
+  for (const [name, value] of Object.entries(values)) {
+    if (process.env[name] === void 0) {
+      process.env[name] = value;
+      keys.push(name);
+    }
+  }
+  return { path: filePath, keys };
+}
+function defaultEnvFilePath() {
+  return path5.resolve(process.env.N1SSAN_ENV_FILE ?? path5.join(process.cwd(), ".env"));
+}
+
+// bridge/radar-auth.ts
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+var RADAR_SESSION_COOKIE = "n1ssan_rada_session";
+var SCRYPT_COST = 1 << 14;
+var SCRYPT_SALT_BYTES = 16;
+var SCRYPT_KEY_BYTES = 32;
+var SESSION_IDLE_MS = 30 * 6e4;
+var SESSION_LIFETIME_MS = 8 * 60 * 6e4;
+var MAX_ATTEMPTS = 5;
+var ATTEMPT_WINDOW_MS = 6e4;
+var MAX_LOCKOUT_MS = 15 * 6e4;
+function scryptDerive(password, salt, cost) {
+  if (cost !== SCRYPT_COST) return null;
+  try {
+    return scryptSync(password, salt, SCRYPT_KEY_BYTES, {
+      cost: SCRYPT_COST,
+      blockSize: 8,
+      parallelization: 1
+    });
+  } catch {
+    return null;
+  }
+}
+function verifyAdminPassword(password, stored) {
+  if (typeof password !== "string" || password.length === 0) return false;
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== "scrypt") return false;
+  if (Number(parts[1]) !== SCRYPT_COST) return false;
+  let salt;
+  let expected;
+  try {
+    salt = Buffer.from(parts[2], "base64");
+    expected = Buffer.from(parts[3], "base64");
+  } catch {
+    return false;
+  }
+  if (!salt.length || expected.length !== SCRYPT_KEY_BYTES) return false;
+  const derived = scryptDerive(password, salt, Number(parts[1]));
+  if (!derived) return false;
+  return timingSafeEqual(derived, expected);
+}
+function hashAdminPassword(password) {
+  if (typeof password !== "string" || password.length === 0) {
+    throw new TypeError("Cannot hash an empty administrator password");
+  }
+  const salt = randomBytes(SCRYPT_SALT_BYTES);
+  const derived = scryptDerive(password, salt, SCRYPT_COST);
+  if (!derived) throw new RangeError("scrypt was rejected by the platform");
+  return `scrypt$${SCRYPT_COST}$${salt.toString("base64")}$${derived.toString("base64")}`;
+}
+var NONEXISTENT_HASH = hashAdminPassword("\0n1ssan-nonexistent-admin");
+var AdminCredentials = class {
+  username;
+  passwordHash;
+  source;
+  /** True when a plaintext password was accepted from the environment. */
+  plaintextFallback = false;
+  /**
+   * Reads `N1SSAN_RADA_ADMIN_USER` and `N1SSAN_RADA_ADMIN_PASSWORD_HASH`.
+   * A hash is preferred. `N1SSAN_RADA_ADMIN_PASSWORD` is honoured only so a
+   * development setup is possible, and `plaintextFallback` is what the
+   * diagnostics and the Bridge startup line report so it is never silent.
+   * With neither present, `source` is `none`: every login is then denied, which
+   * is the safe direction for a misconfigured Bridge.
+   */
+  constructor(env = process.env) {
+    this.username = String(env.N1SSAN_RADA_ADMIN_USER ?? "").trim();
+    this.source = "none";
+    const hash2 = String(env.N1SSAN_RADA_ADMIN_PASSWORD_HASH ?? "").trim();
+    if (hash2 && this.username) {
+      this.passwordHash = hash2;
+      this.source = "hash";
+      this.plaintextFallback = false;
+      return;
+    }
+    const plaintext = String(env.N1SSAN_RADA_ADMIN_PASSWORD ?? "").trim();
+    if (plaintext && this.username) {
+      this.passwordHash = hashAdminPassword(plaintext);
+      this.source = "plaintext";
+      this.plaintextFallback = true;
+      return;
+    }
+    this.passwordHash = NONEXISTENT_HASH;
+  }
+  /**
+   * Constant-time for both halves. A configured-but-unknown username still pays
+   * the full scrypt cost.
+   */
+  verify(username, password) {
+    const submittedUser = typeof username === "string" ? username.trim() : "";
+    const submittedPassword = typeof password === "string" ? password : "";
+    const configuredMatches = submittedUser.length === this.username.length && timingSafeEqual(Buffer.from(submittedUser), Buffer.from(this.username));
+    if (!configuredMatches) {
+      verifyAdminPassword(submittedPassword || "x", NONEXISTENT_HASH);
+      return false;
+    }
+    return verifyAdminPassword(submittedPassword, this.passwordHash);
+  }
+  /** True once an administrator account is configured at all. */
+  configured() {
+    return this.source !== "none";
+  }
+  /** Identity of the account, safe to return to a document. */
+  principal() {
+    return { kind: "radar-administrator", username: this.username };
+  }
+};
+var LoginThrottle = class {
+  attempts = /* @__PURE__ */ new Map();
+  maxAttempts;
+  windowMs;
+  maxLockoutMs;
+  constructor(maxAttempts = MAX_ATTEMPTS, windowMs = ATTEMPT_WINDOW_MS, maxLockoutMs = MAX_LOCKOUT_MS) {
+    this.maxAttempts = maxAttempts;
+    this.windowMs = windowMs;
+    this.maxLockoutMs = maxLockoutMs;
+  }
+  /** Key used when no usable username arrived, so probing is never free. */
+  keyFor(username) {
+    const name = typeof username === "string" ? username.trim().toLowerCase() : "";
+    return name || "(unspecified)";
+  }
+  retryAfterMs(username, now = Date.now()) {
+    const entry = this.attempts.get(this.keyFor(username));
+    if (!entry || entry.lockUntil <= now) return 0;
+    return entry.lockUntil - now;
+  }
+  registerFailure(username, now = Date.now()) {
+    const key = this.keyFor(username);
+    const entry = this.attempts.get(key) ?? { count: 0, windowStart: now, lockUntil: 0, lockouts: 0 };
+    if (now - entry.windowStart > this.windowMs) {
+      entry.windowStart = now;
+      entry.count = 0;
+    }
+    entry.count += 1;
+    if (entry.count >= this.maxAttempts) {
+      entry.lockouts += 1;
+      const lockout = Math.min(this.windowMs * 2 ** entry.lockouts, this.maxLockoutMs);
+      entry.lockUntil = now + lockout;
+    }
+    this.attempts.set(key, entry);
+    return { locked: entry.lockUntil > now, retryAfterMs: Math.max(0, entry.lockUntil - now) };
+  }
+  registerSuccess(username, _now = Date.now()) {
+    void _now;
+    this.attempts.delete(this.keyFor(username));
+  }
+  /** How many attempts are on the record for that identity right now. */
+  attemptsFor(username, now = Date.now()) {
+    const entry = this.attempts.get(this.keyFor(username));
+    if (!entry) return 0;
+    return now - entry.windowStart > this.windowMs ? 0 : entry.count;
+  }
+};
+var RadaSessionStore = class {
+  sessions = /* @__PURE__ */ new Map();
+  create(principal, now = Date.now()) {
+    const session = {
+      id: randomUUID().replace(/-/g, "") + randomBytes(8).toString("hex"),
+      principal,
+      agentToken: randomBytes(24).toString("base64url"),
+      issuedAt: now,
+      lastSeenAt: now
+    };
+    this.sessions.set(session.id, session);
+    return session;
+  }
+  /**
+   * Session attributes the browser must not be able to change: HttpOnly keeps
+   * it out of the page's JS (so the login popup cannot be bypassed by reading
+   * it from another origin's script), SameSite=Strict blocks cross-site sends,
+   * and Path=/radar means Armory's own pages never carry it. `Secure` is left
+   * to the operator: the Bridge is plain HTTP on loopback, and Node would
+   * otherwise refuse to set the cookie at all.
+   */
+  cookieFor(session) {
+    const secure = process.env.N1SSAN_SECURE_COOKIES === "1" ? "; Secure" : "";
+    return `${RADAR_SESSION_COOKIE}=${session.id}; Path=/radar; HttpOnly; SameSite=Strict${secure}`;
+  }
+  authenticate(cookieValue, now = Date.now()) {
+    if (typeof cookieValue !== "string" || !cookieValue) return null;
+    const session = this.sessions.get(cookieValue);
+    if (!session) return null;
+    if (now - session.issuedAt > SESSION_LIFETIME_MS) {
+      this.sessions.delete(session.id);
+      return null;
+    }
+    if (now - session.lastSeenAt > SESSION_IDLE_MS) {
+      this.sessions.delete(session.id);
+      return null;
+    }
+    session.lastSeenAt = now;
+    return session;
+  }
+  destroy(sessionId) {
+    if (typeof sessionId !== "string") return false;
+    return this.sessions.delete(sessionId);
+  }
+  /** Bound the population; a login must not be a slow leak. */
+  prune(now = Date.now()) {
+    let removed = 0;
+    for (const [id, session] of this.sessions) {
+      if (now - session.issuedAt > SESSION_LIFETIME_MS || now - session.lastSeenAt > SESSION_IDLE_MS) {
+        this.sessions.delete(id);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+  size() {
+    return this.sessions.size;
+  }
+  /**
+   * The ids currently enrolled as Rada emitters, so the Bridge can name which
+   * login started a feed without exposing the token itself.
+   */
+  enrolledAgentTokens() {
+    return [...this.sessions.values()].map((session) => session.agentToken);
+  }
+};
+function readCookie(header, name) {
+  if (!header) return void 0;
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() !== name) continue;
+    return part.slice(separator + 1).trim() || void 0;
+  }
+  return void 0;
+}
+var RADAR_UNAUTHENTICATED_MESSAGE = "Rada requires an authenticated administrator session";
+var RADAR_DENIED_MESSAGE = "Invalid administrator credentials";
+var RADAR_LOCKED_MESSAGE = "Too many login attempts for this account";
+
+// bridge/radar-feed.ts
+import { readdirSync as readdirSync2, readFileSync as readFileSync3 } from "node:fs";
+import os2 from "node:os";
+import path6 from "node:path";
+var RADAR_SCHEMA_VERSION = 1;
+var RADAR_STALE_MS = 3e3;
+var RADAR_STATUS_STALE_MS = 5e3;
+function isRecord6(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function numberOr(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+function stringOr(value, fallback) {
+  return typeof value === "string" ? value : fallback;
+}
+function statsOf(value) {
+  if (!isRecord6(value)) return null;
+  const { kills, deaths, assists } = value;
+  if (typeof kills !== "number" || typeof deaths !== "number" || typeof assists !== "number") return null;
+  if (!Number.isFinite(kills) || !Number.isFinite(deaths) || !Number.isFinite(assists)) return null;
+  return { kills, deaths, assists };
+}
+function positionOf(value) {
+  if (!isRecord6(value)) return null;
+  const x = value.x;
+  const y = value.y;
+  if (typeof x !== "number" || typeof y !== "number") return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+function validateRadarSnapshot(value) {
+  if (!isRecord6(value)) return { ok: false, rejection: { reason: "document is not an object" } };
+  const version = numberOr(value.schemaVersion, NaN);
+  if (version !== RADAR_SCHEMA_VERSION) {
+    return { ok: false, rejection: { reason: `unsupported schemaVersion ${String(value.schemaVersion)}` } };
+  }
+  const emitterPid = numberOr(value.emitterPid, 0);
+  if (!Number.isInteger(emitterPid) || emitterPid <= 0) {
+    return { ok: false, rejection: { reason: "missing or invalid emitterPid" } };
+  }
+  const agent = stringOr(value.agent, "");
+  if (!agent) return { ok: false, rejection: { reason: "missing emitter agent token" } };
+  if (!Array.isArray(value.players)) {
+    return { ok: false, rejection: { reason: "players is not an array" } };
+  }
+  const observedAtMs = Date.parse(stringOr(value.observedAtUtc, ""));
+  if (!Number.isFinite(observedAtMs)) {
+    return { ok: false, rejection: { reason: "observedAtUtc is not a parseable timestamp" } };
+  }
+  const teamOf = (raw) => raw === "T" || raw === "CT" || raw === "none" || raw === "spectator" ? raw : "none";
+  const players = [];
+  for (const rawPlayer of value.players) {
+    if (!isRecord6(rawPlayer)) continue;
+    const weapons = isRecord6(rawPlayer.weapons) ? rawPlayer.weapons : {};
+    const list = (raw) => Array.isArray(raw) ? raw.filter((entry) => typeof entry === "string") : [];
+    players.push({
+      entityIndex: numberOr(rawPlayer.entityIndex, -1),
+      name: stringOr(rawPlayer.name, ""),
+      steamId: stringOr(rawPlayer.steamId, ""),
+      team: teamOf(rawPlayer.team),
+      colorIndex: Math.max(0, Math.min(5, numberOr(rawPlayer.colorIndex, 5))),
+      health: numberOr(rawPlayer.health, 0),
+      isDead: numberOr(rawPlayer.health, 0) <= 0,
+      model: stringOr(rawPlayer.model, ""),
+      position: positionOf(rawPlayer.position),
+      eyeYaw: typeof rawPlayer.eyeYaw === "number" && Number.isFinite(rawPlayer.eyeYaw) ? rawPlayer.eyeYaw : null,
+      armor: numberOr(rawPlayer.armor, 0),
+      money: numberOr(rawPlayer.money, 0),
+      hasHelmet: rawPlayer.hasHelmet === true,
+      hasDefuser: rawPlayer.hasDefuser === true,
+      weapons: {
+        primary: stringOr(weapons.primary, ""),
+        secondary: stringOr(weapons.secondary, ""),
+        active: stringOr(weapons.active, ""),
+        melee: list(weapons.melee),
+        utilities: list(weapons.utilities)
+      },
+      carryingBomb: rawPlayer.carryingBomb === true,
+      stats: statsOf(rawPlayer.stats)
+    });
+  }
+  let bomb = null;
+  if (isRecord6(value.bomb)) {
+    bomb = {
+      kind: value.bomb.planted === true || value.bomb.kind === "planted" ? "planted" : "carried",
+      entityIndex: numberOr(value.bomb.entityIndex, -1),
+      position: positionOf(value.bomb.position),
+      planted: value.bomb.planted === true,
+      ticking: value.bomb.ticking === true,
+      defused: value.bomb.defused === true,
+      fuseSeconds: typeof value.bomb.fuseSeconds === "number" && Number.isFinite(value.bomb.fuseSeconds) ? value.bomb.fuseSeconds : null
+    };
+  }
+  return {
+    ok: true,
+    snapshot: {
+      schemaVersion: RADAR_SCHEMA_VERSION,
+      seq: numberOr(value.seq, 0),
+      observedAtUtc: new Date(observedAtMs).toISOString(),
+      observedAtMs,
+      emitterPid,
+      agent,
+      map: stringOr(value.map, ""),
+      localTeam: value.localTeam == null ? null : teamOf(value.localTeam),
+      players,
+      bomb
+    }
+  };
+}
+function summarizeFeed(snapshot) {
+  const teamCounts = { T: 0, CT: 0, other: 0 };
+  let positioned = 0;
+  for (const player of snapshot.players) {
+    if (player.team === "T") teamCounts.T += 1;
+    else if (player.team === "CT") teamCounts.CT += 1;
+    else teamCounts.other += 1;
+    if (player.position) positioned += 1;
+  }
+  return {
+    playerCount: snapshot.players.length,
+    teamCounts,
+    bothTeamsObserved: teamCounts.T > 0 && teamCounts.CT > 0,
+    positionedCount: positioned,
+    map: snapshot.map
+  };
+}
+function feedHealth(snapshot, now, lastRejection) {
+  if (!snapshot) {
+    if (lastRejection) {
+      return { state: "FAILED", message: "Rada feed document was rejected", detail: lastRejection.reason };
+    }
+    return { state: "OFF", message: "No Rada feed: the component is not running or never enrolled" };
+  }
+  const feedAgeMs = now - snapshot.observedAtMs;
+  if (feedAgeMs > RADAR_STALE_MS) {
+    return { state: "STALE", message: `Rada feed has not refreshed for ${Math.round(feedAgeMs / 1e3)}s`, feedAgeMs };
+  }
+  return {
+    state: "LIVE",
+    message: "Rada feed is current",
+    feedAgeMs,
+    playerCount: snapshot.players.length
+  };
+}
+function radarStateDirectories(env = process.env, tempDirectory = os2.tmpdir(), homeDirectory = os2.homedir()) {
+  const local = env.LOCALAPPDATA ?? path6.join(homeDirectory, "AppData", "Local");
+  return [
+    path6.join(local, "n1ssan", "radar"),
+    path6.join(tempDirectory, "n1ssan", "radar")
+  ];
+}
+function readLatestRadarSnapshot(directories = radarStateDirectories()) {
+  let newest = null;
+  let rejection = null;
+  let emitterPid = null;
+  for (const directory of directories) {
+    let entries;
+    try {
+      entries = readdirSync2(directory);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const match = /^state-(\d+)\.json$/.exec(entry);
+      if (!match) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(readFileSync3(path6.join(directory, entry), "utf8"));
+      } catch {
+        rejection = { reason: "state document is not readable JSON" };
+        continue;
+      }
+      const validated = validateRadarSnapshot(parsed);
+      if (!validated.ok) {
+        rejection = validated.rejection;
+        continue;
+      }
+      emitterPid = validated.snapshot.emitterPid;
+      if (!newest || validated.snapshot.observedAtMs > newest.observedAtMs) {
+        newest = validated.snapshot;
+      }
+    }
+  }
+  return { snapshot: newest, emitterPid, rejection };
+}
+function readLatestRadarStatus(now = Date.now()) {
+  let newest = null;
+  let newestPid = 0;
+  for (const directory of statusDirectories()) {
+    let entries;
+    try {
+      entries = readdirSync2(directory);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const match = /^radar-(\d+)\.status$/.exec(entry);
+      if (!match) continue;
+      const pid = Number(match[1]);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      let line;
+      try {
+        line = readFileSync3(path6.join(directory, entry), "utf8");
+      } catch {
+        continue;
+      }
+      const record = parseStatusRecord(line.trim());
+      if (!record || record.protocol !== 2) continue;
+      if (!newest || record.timestamp > newest.timestamp) {
+        newest = record;
+        newestPid = pid;
+      }
+    }
+  }
+  if (!newest) return { record: null, stale: true, pidAlive: false };
+  let pidAlive = false;
+  try {
+    process.kill(newestPid, 0);
+    pidAlive = true;
+  } catch {
+    pidAlive = false;
+  }
+  const stampedAt = Date.parse(newest.timestamp);
+  return {
+    record: pidAlive ? newest : null,
+    stale: !Number.isFinite(stampedAt) || now - stampedAt > RADAR_STATUS_STALE_MS,
+    pidAlive
+  };
+}
+
 // bridge/server.ts
 var app = express();
 var BROWSER_SESSION_TIMEOUT_MS = 15e4;
@@ -43938,26 +44600,27 @@ for (const stream of [process.stdout, process.stderr]) {
 var PORT = Number(process.env.N1SSAN_PORT ?? 3210);
 var HOST = "127.0.0.1";
 var MAX_ITEMS = 100;
-var DATA_DIRECTORY = process.env.NODE_ENV === "test" && process.env.N1SSAN_TEST_CONFIG_DIR ? path5.resolve(process.env.N1SSAN_TEST_CONFIG_DIR) : path5.join(
-  process.env.LOCALAPPDATA ?? path5.join(os2.homedir(), "AppData", "Local"),
+var DATA_DIRECTORY = process.env.NODE_ENV === "test" && process.env.N1SSAN_TEST_CONFIG_DIR ? path7.resolve(process.env.N1SSAN_TEST_CONFIG_DIR) : path7.join(
+  process.env.LOCALAPPDATA ?? path7.join(os3.homedir(), "AppData", "Local"),
   "n1ssan",
   "configs"
 );
-var DATA_FILE = path5.join(DATA_DIRECTORY, "n1ssan-data.json");
-var LEGACY_STATE_FILE = path5.join(DATA_DIRECTORY, "n1ssan-legacy-loadout.json");
-var ARMORY_FILE = path5.join(DATA_DIRECTORY, "armory-data.json");
+var DATA_FILE = path7.join(DATA_DIRECTORY, "n1ssan-data.json");
+var LEGACY_STATE_FILE = path7.join(DATA_DIRECTORY, "n1ssan-legacy-loadout.json");
+var ARMORY_FILE = path7.join(DATA_DIRECTORY, "armory-data.json");
 var armoryStore = new ArmoryStore(ARMORY_FILE);
-var EQUIPMENT_FILE = path5.join(DATA_DIRECTORY, "armory-equipment.json");
+var EQUIPMENT_FILE = path7.join(DATA_DIRECTORY, "armory-equipment.json");
 var equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE);
-var ARMORY_INVENTORY_FILE = path5.join(DATA_DIRECTORY, "armory-inventory.json");
-var ARMORY_CONTAINERS_FILE = path5.join(DATA_DIRECTORY, "armory-containers.txt");
-var MODE_FILE = path5.join(DATA_DIRECTORY, "runtime-mode.json");
-var INITIATE_FILE = path5.join(DATA_DIRECTORY, "n1ssan-armory-initiate.json");
-var FEATURES_FILE = path5.join(DATA_DIRECTORY, "n1ssan-features.json");
-var LOADOUT_FILE = path5.join(DATA_DIRECTORY, "loadout-profiles.json");
+var ARMORY_INVENTORY_FILE = path7.join(DATA_DIRECTORY, "armory-inventory.json");
+var TOOLS_FILE = path7.join(DATA_DIRECTORY, "n1ssan-tools.json");
+var ARMORY_CONTAINERS_FILE = path7.join(DATA_DIRECTORY, "armory-containers.txt");
+var MODE_FILE = path7.join(DATA_DIRECTORY, "runtime-mode.json");
+var INITIATE_FILE = path7.join(DATA_DIRECTORY, "n1ssan-armory-initiate.json");
+var FEATURES_FILE = path7.join(DATA_DIRECTORY, "n1ssan-features.json");
+var LOADOUT_FILE = path7.join(DATA_DIRECTORY, "loadout-profiles.json");
 var loadoutStore = new LoadoutProfilesStore(LOADOUT_FILE);
-var ATTACHMENTS_FILE = path5.join(DATA_DIRECTORY, "armory-detected-attachments.json");
-var ATTACHMENTS_ACK_FILE = path5.join(DATA_DIRECTORY, "armory-attachments-ack.json");
+var ATTACHMENTS_FILE = path7.join(DATA_DIRECTORY, "armory-detected-attachments.json");
+var ATTACHMENTS_ACK_FILE = path7.join(DATA_DIRECTORY, "armory-attachments-ack.json");
 var runtimeCatalogue = buildLoadoutRuntimeCatalogue([
   ...skins_default,
   ...knife_skins_default
@@ -44078,14 +44741,14 @@ async function writeRuntimeMode(mode) {
   const temporaryPath = `${MODE_FILE}.tmp`;
   const document = {
     mode,
-    selectionId: mode === "unknown" ? null : randomUUID(),
+    selectionId: mode === "unknown" ? null : randomUUID2(),
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   await writeFile5(temporaryPath, `${JSON.stringify(document, null, 2)}
 `, "utf8");
   await rename5(temporaryPath, MODE_FILE);
 }
-var DEFAULT_FEATURES = { autoAcceptMatch: false, fpsCounter: false };
+var DEFAULT_FEATURES = { autoAcceptMatch: false, fpsCounter: false, online: true };
 async function readFeatures() {
   try {
     const parsed = JSON.parse(await readFile6(FEATURES_FILE, "utf8"));
@@ -44093,7 +44756,8 @@ async function readFeatures() {
       const record = parsed;
       return {
         autoAcceptMatch: record.autoAcceptMatch === true,
-        fpsCounter: record.fpsCounter === true
+        fpsCounter: record.fpsCounter === true,
+        online: record.online !== false
       };
     }
   } catch {
@@ -44109,7 +44773,7 @@ async function writeFeatures(features) {
 }
 async function writeArmoryInitiate() {
   const temporaryPath = `${INITIATE_FILE}.tmp`;
-  const document = { initiated: true, id: randomUUID(), updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const document = { initiated: true, id: randomUUID2(), updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
   await writeFile5(temporaryPath, `${JSON.stringify(document, null, 2)}
 `, "utf8");
   await rename5(temporaryPath, INITIATE_FILE);
@@ -44226,15 +44890,15 @@ function hasActiveBrowserSession() {
   pruneBrowserSessions();
   return browserSessions.size > 0 || Date.now() < browserSessionGraceUntil;
 }
-var STATUS_DIRECTORY = path5.join(
-  process.env.LOCALAPPDATA ?? path5.join(os2.homedir(), "AppData", "Local"),
+var STATUS_DIRECTORY = path7.join(
+  process.env.LOCALAPPDATA ?? path7.join(os3.homedir(), "AppData", "Local"),
   "n1ssan",
   "status"
 );
 function hasLiveDllSession() {
   let entries;
   try {
-    entries = readdirSync2(STATUS_DIRECTORY);
+    entries = readdirSync3(STATUS_DIRECTORY);
   } catch {
     return false;
   }
@@ -44254,9 +44918,11 @@ function hasLiveDllSession() {
 async function stopBridgeAfterBrowserSession() {
   if (bridgeShutdownStarted || !hasSeenBrowserSession || hasActiveBrowserSession()) return;
   if (hasLiveDllSession()) return;
+  if (hasLiveRadarSession()) return;
   bridgeShutdownStarted = true;
   if (browserSessionSweep) clearInterval(browserSessionSweep);
   if (attachmentSyncTimer) clearInterval(attachmentSyncTimer);
+  if (radarPollTimer) clearInterval(radarPollTimer);
   console.log("No N1SSAN browser sessions remain. Shutting down Bridge.");
   for (const client of armoryEventClients) {
     client.end();
@@ -44425,6 +45091,7 @@ app.use((req, res, next) => {
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
   }
   if (req.method === "OPTIONS") {
     res.sendStatus(204);
@@ -44449,6 +45116,27 @@ app.get("/armory", (_req, res) => {
 app.get("/armory/history", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ data: armoryStore.history() });
+});
+app.get("/armory/storage", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  let state = "";
+  try {
+    state = await readFile6(TOOLS_FILE, "utf8");
+  } catch {
+    res.json({ data: { units: [] } });
+    return;
+  }
+  let document = null;
+  try {
+    document = JSON.parse(await readFile6(ARMORY_INVENTORY_FILE, "utf8"));
+  } catch {
+    document = projectArmoryInventory(
+      armoryStore.read(),
+      armoryCatalogue,
+      liveSchema.itemDefinitions ?? null
+    ).document;
+  }
+  res.json({ data: mapStorageUnitContents(state, document) });
 });
 app.post("/armory/revert", async (req, res) => {
   const revision = isObject(req.body) ? req.body.revision : void 0;
@@ -44596,7 +45284,8 @@ app.post("/features", async (req, res) => {
   }
   const autoAcceptMatch = req.body.autoAcceptMatch;
   const fpsCounter = req.body.fpsCounter;
-  if (autoAcceptMatch !== void 0 && typeof autoAcceptMatch !== "boolean" || fpsCounter !== void 0 && typeof fpsCounter !== "boolean") {
+  const online = req.body.online;
+  if (autoAcceptMatch !== void 0 && typeof autoAcceptMatch !== "boolean" || fpsCounter !== void 0 && typeof fpsCounter !== "boolean" || online !== void 0 && typeof online !== "boolean") {
     res.status(400).json({ error: { code: "VALIDATION_FAILED", message: "Feature toggles must be booleans", details: [] } });
     return;
   }
@@ -44604,7 +45293,8 @@ app.post("/features", async (req, res) => {
     const current = await readFeatures();
     const next = {
       autoAcceptMatch: typeof autoAcceptMatch === "boolean" ? autoAcceptMatch : current.autoAcceptMatch,
-      fpsCounter: typeof fpsCounter === "boolean" ? fpsCounter : current.fpsCounter
+      fpsCounter: typeof fpsCounter === "boolean" ? fpsCounter : current.fpsCounter,
+      online: typeof online === "boolean" ? online : current.online
     };
     await writeFeatures(next);
     res.status(200).json({ data: next });
@@ -44741,7 +45431,7 @@ async function readEquipmentCoverage() {
   const loadout = counts(equipmentStore.read(armoryDocument).assignments);
   let native = { T: 0, CT: 0 };
   try {
-    const raw = await readFile6(path5.join(DATA_DIRECTORY, "armory-native-equipment.json"), "utf8");
+    const raw = await readFile6(path7.join(DATA_DIRECTORY, "armory-native-equipment.json"), "utf8");
     const parsed = JSON.parse(raw);
     for (const profile of parsed.profiles ?? []) {
       const profileCounts = counts(profile.assignments ?? []);
@@ -44872,9 +45562,348 @@ app.post("/skins", async (req, res) => {
     });
   }
 });
+var RADA_SWITCH_FILE = path7.join(DATA_DIRECTORY, "n1ssan-rada.json");
+function radarSwitchEnabled() {
+  try {
+    const parsed = JSON.parse(readFileSync4(RADA_SWITCH_FILE, "utf8"));
+    return parsed.enabled === true;
+  } catch {
+    return false;
+  }
+}
+if (process.env.NODE_ENV !== "test") {
+  const loadedEnv = loadEnvFile(defaultEnvFilePath());
+  if (loadedEnv) {
+    console.log("Bridge environment file:", loadedEnv.path);
+    console.log("Loaded keys:", loadedEnv.keys.join(", ") || "none new");
+  }
+}
+var radarAdmin = new AdminCredentials();
+var radarSessions = new RadaSessionStore();
+var radarLoginThrottle = new LoginThrottle();
+var radarEventClients = /* @__PURE__ */ new Set();
+var RADA_DEV_OPEN = String(process.env.N1SSAN_RADA_DEV_OPEN ?? "") === "1";
+var radarDevSession = RADA_DEV_OPEN ? radarSessions.create({ kind: "radar-administrator", username: "dev-open" }) : null;
+if (radarDevSession) {
+  console.warn(
+    "Rada administrator login is DISABLED (N1SSAN_RADA_DEV_OPEN=1). Every Rada request on this Bridge is treated as the dev-open administrator."
+  );
+}
+if (radarAdmin.plaintextFallback) {
+  console.warn(
+    "Rada administrator password was read as plaintext. Replace N1SSAN_RADA_ADMIN_PASSWORD with N1SSAN_RADA_ADMIN_PASSWORD_HASH (npx tsx bridge/make-admin-hash.ts) on any Bridge that is not a workstation."
+  );
+}
+var radarSnapshot = null;
+var radarRejection = null;
+var radarPollTimer;
+var radarLastSeq = -1;
+function publishRadarEvent(event, payload) {
+  const frame = "event: " + event + "\ndata: " + JSON.stringify(payload) + "\n\n";
+  for (const client of radarEventClients) {
+    try {
+      client.write(frame);
+    } catch {
+      radarEventClients.delete(client);
+    }
+  }
+}
+async function writeJsonDocument(file, value) {
+  const temp = `${file}.tmp`;
+  await writeFile5(temp, JSON.stringify(value, null, 2) + "\n", "utf8");
+  await rename5(temp, file);
+}
+function hasLiveRadarSession(now = Date.now()) {
+  if (radarSnapshot && now - radarSnapshot.observedAtMs < RADAR_STALE_MS * 4) return true;
+  return readLatestRadarStatus(now).pidAlive;
+}
+function isRadarLoginRoute(originalUrl) {
+  const route = originalUrl.split("?")[0];
+  return route === "/radar/login" || route === "/radar/logout" || route === "/radar/session";
+}
+function radarSessionFor(req) {
+  return radarSessions.authenticate(readCookie(req.headers.cookie, RADAR_SESSION_COOKIE));
+}
+app.use("/radar", (req, res, next) => {
+  if (isRadarLoginRoute(req.originalUrl)) {
+    next();
+    return;
+  }
+  const session = radarSessionFor(req) ?? radarDevSession;
+  if (!session) {
+    res.status(401).json({
+      error: RADAR_UNAUTHENTICATED_MESSAGE,
+      code: "E_RADA_UNAUTHENTICATED",
+      // Tells the UI to show the login popup rather than an empty radar.
+      login: "/radar/login"
+    });
+    return;
+  }
+  res.locals.radaSession = session;
+  next();
+});
+app.post("/radar/login", (req, res) => {
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && !allowedOrigins.has(origin)) {
+    res.status(403).json({ error: "Origin is not allowed for the Rada login", code: "E_RADA_ORIGIN" });
+    return;
+  }
+  if (!radarAdmin.configured()) {
+    res.status(503).json({
+      error: "No Rada administrator account is configured on this Bridge",
+      code: "E_RADA_ADMIN_MISSING",
+      action: "Set N1SSAN_RADA_ADMIN_USER and N1SSAN_RADA_ADMIN_PASSWORD_HASH in the Bridge environment file."
+    });
+    return;
+  }
+  const body = isObject(req.body) ? req.body : {};
+  const username = typeof body.username === "string" ? body.username : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  const locked = radarLoginThrottle.retryAfterMs(username);
+  if (locked > 0) {
+    res.status(429).json({
+      error: RADAR_LOCKED_MESSAGE,
+      code: "E_RADA_LOGIN_LOCKED",
+      retryAfterMs: locked
+    });
+    return;
+  }
+  if (!radarAdmin.verify(username, password)) {
+    const throttle = radarLoginThrottle.registerFailure(username);
+    res.status(401).json({
+      // Identical for a wrong username and a wrong password, and reached in
+      // the same number of steps: the response must not say which half was
+      // wrong, and must not name the configured account.
+      error: throttle.locked ? RADAR_LOCKED_MESSAGE : RADAR_DENIED_MESSAGE,
+      code: throttle.locked ? "E_RADA_LOGIN_LOCKED" : "E_RADA_DENIED",
+      ...throttle.locked ? { retryAfterMs: throttle.retryAfterMs } : {}
+    });
+    return;
+  }
+  radarLoginThrottle.registerSuccess(username);
+  const session = radarSessions.create(radarAdmin.principal());
+  radarSessions.prune();
+  res.status(200).setHeader("Set-Cookie", radarSessions.cookieFor(session)).json({
+    success: true,
+    principal: session.principal,
+    // The session id and the emitter agent token stay server-side: the
+    // browser needs only the cookie.
+    authenticated: true
+  });
+});
+app.post("/radar/logout", (req, res) => {
+  const sessionId = readCookie(req.headers.cookie, RADAR_SESSION_COOKIE);
+  const destroyed = radarSessions.destroy(sessionId);
+  res.status(200).setHeader("Set-Cookie", `${RADAR_SESSION_COOKIE}=; Path=/radar; HttpOnly; SameSite=Strict; Max-Age=0`).json({ success: true, destroyed });
+});
+app.get("/radar/session", (req, res) => {
+  const session = radarSessionFor(req) ?? radarDevSession;
+  res.status(200).json({
+    authenticated: session !== null,
+    principal: session ? session.principal : null,
+    administratorsConfigured: radarAdmin.configured(),
+    // Say so out loud: a page that skips the login must not look like one that
+    // passed it.
+    devOpen: RADA_DEV_OPEN,
+    // Counts only. Tokens are never listed.
+    sessions: radarSessions.size()
+  });
+});
+app.post("/radar/enable", async (req, res) => {
+  const session = radarSessionFor(req) ?? radarDevSession;
+  if (!session) {
+    res.status(401).json({ error: RADAR_UNAUTHENTICATED_MESSAGE, code: "E_RADA_UNAUTHENTICATED" });
+    return;
+  }
+  const document = {
+    version: 1,
+    enabled: true,
+    // Handed to the Rada process, echoed into its state document, and matched
+    // against this Bridge's enrolled sessions. An unenrolled emitter is not a
+    // feed the Bridge will read.
+    agent: session.agentToken,
+    bridgePort: PORT,
+    requestedBy: session.principal.username,
+    issuedAtUtc: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  try {
+    await writeJsonDocument(RADA_SWITCH_FILE, document);
+  } catch (error) {
+    res.status(500).json({ error: "Rada could not be enabled", code: "E_RADA_SWITCH_WRITE_FAILED" });
+    console.error("Rada switch write failed:", error);
+    return;
+  }
+  publishRadarEvent("feed-enabled", { requestedBy: session.principal.username });
+  res.status(200).json({ success: true, message: "Rada activation requested from the native runtime" });
+});
+app.post("/radar/disable", async (req, res) => {
+  const session = radarSessionFor(req) ?? radarDevSession;
+  if (!session) {
+    res.status(401).json({ error: RADAR_UNAUTHENTICATED_MESSAGE, code: "E_RADA_UNAUTHENTICATED" });
+    return;
+  }
+  try {
+    await writeJsonDocument(RADA_SWITCH_FILE, {
+      version: 1,
+      enabled: false,
+      agent: "",
+      withdrawnAtUtc: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({ error: "Rada could not be withdrawn", code: "E_RADA_SWITCH_WRITE_FAILED" });
+    console.error("Rada switch write failed:", error);
+    return;
+  }
+  res.status(200).json({ success: true, message: "Rada withdrawn" });
+});
+async function pollRadarFeed() {
+  const latest = readLatestRadarSnapshot();
+  radarRejection = latest.rejection ?? null;
+  const previousSeq = radarLastSeq;
+  if (latest.snapshot) {
+    if (!radarSessions.enrolledAgentTokens().includes(latest.snapshot.agent)) {
+      radarSnapshot = null;
+      radarRejection = { reason: "feed agent token is not enrolled by any Rada session" };
+      return;
+    }
+    radarSnapshot = latest.snapshot;
+    radarLastSeq = latest.snapshot.seq;
+  } else {
+    radarSnapshot = null;
+  }
+  if (!radarSnapshot || radarSnapshot.seq === previousSeq) return;
+  const summary = summarizeFeed(radarSnapshot);
+  publishRadarEvent("feed-updated", {
+    seq: radarSnapshot.seq,
+    observedAtUtc: radarSnapshot.observedAtUtc,
+    map: radarSnapshot.map,
+    emitterPid: radarSnapshot.emitterPid,
+    players: radarSnapshot.players,
+    bomb: radarSnapshot.bomb,
+    summary
+  });
+}
+app.get("/radar/state", (_req, res) => {
+  void pollRadarFeed();
+  const now = Date.now();
+  const health = feedHealth(radarSnapshot, now, radarRejection);
+  res.setHeader("Cache-Control", "no-store");
+  res.status(health.state === "FAILED" ? 503 : 200).json({
+    data: radarSnapshot,
+    health,
+    summary: radarSnapshot ? summarizeFeed(radarSnapshot) : null,
+    // Which process is feeding, and which login enrolled it.
+    enrolled: radarSessions.enrolledAgentTokens().length
+  });
+});
+app.get("/radar/events", (req, res) => {
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+  res.write(": connected\n\n");
+  radarEventClients.add(res);
+  if (radarSnapshot) {
+    const summary = summarizeFeed(radarSnapshot);
+    publishRadarEvent("feed-updated", {
+      seq: radarSnapshot.seq,
+      observedAtUtc: radarSnapshot.observedAtUtc,
+      map: radarSnapshot.map,
+      emitterPid: radarSnapshot.emitterPid,
+      players: radarSnapshot.players,
+      bomb: radarSnapshot.bomb,
+      summary
+    });
+  }
+  req.on("close", () => radarEventClients.delete(res));
+});
+app.get("/radar/health", (_req, res) => {
+  void pollRadarFeed();
+  const now = Date.now();
+  const status = readLatestRadarStatus(now);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    feed: feedHealth(radarSnapshot, now, radarRejection),
+    process: {
+      // The Rada component's own protocol-2 status line (radar-<pid>.status),
+      // read by the same parser the DLL status record uses.
+      record: status.record,
+      pidAlive: status.pidAlive,
+      stale: status.stale
+    },
+    // Named so the Diagnostics panel can say where the feed is read from
+    // without an operator having to know the layout.
+    feedDirectory: radarStateDirectories()[0],
+    switchFile: RADA_SWITCH_FILE,
+    // `enabled` keeps its old meaning (is anything feeding?); `switchEnabled` is
+    // the operator's switch, which is what the panel's toggle shows.
+    switchEnabled: radarSwitchEnabled(),
+    enabled: radarSnapshot !== null || status.pidAlive
+  });
+});
+app.get("/radar/diagnostics", (_req, res) => {
+  void pollRadarFeed();
+  const now = Date.now();
+  const status = readLatestRadarStatus(now);
+  const health = feedHealth(radarSnapshot, now, radarRejection);
+  const summary = radarSnapshot ? summarizeFeed(radarSnapshot) : null;
+  const feedCondition = health.state === "LIVE" ? "READY" : health.state === "STALE" ? "STALE" : health.state === "FAILED" ? "FAILED" : "UNKNOWN";
+  const processCondition = status.record === null ? status.pidAlive ? "UNKNOWN" : "UNKNOWN" : status.stale ? "STALE" : "READY";
+  const symmetryCondition = summary && summary.playerCount > 0 ? summary.bothTeamsObserved ? "READY" : "DEGRADED" : "UNKNOWN";
+  const sources = [
+    {
+      id: "rada",
+      label: "Rada activation",
+      condition: processCondition,
+      code: status.record === null ? "W_STATUS_MISSING" : status.stale ? "W_STATUS_STALE" : "OK",
+      message: status.record === null ? "Rada has not published a status record: it is not running, or it never started" : `${status.record.state} \xB7 ${status.record.reason}`,
+      action: status.record === null ? "Press Enable Rada as an authenticated administrator; the native runtime starts the component." : "No action required.",
+      updatedAt: status.record ? status.record.timestamp : null
+    },
+    {
+      id: "rada",
+      label: "Observation feed",
+      condition: feedCondition,
+      code: health.state === "LIVE" ? "OK" : health.state === "STALE" ? "W_STATUS_STALE" : health.state === "FAILED" ? "E_STATUS_INVALID" : "W_STATUS_MISSING",
+      message: health.message,
+      action: health.state === "STALE" ? "The Rada process is not refreshing its document. Check its window for a stopped scan." : health.state === "FAILED" ? `The last document was rejected: ${radarRejection?.reason ?? "unknown"}` : "No action required.",
+      updatedAt: radarSnapshot ? radarSnapshot.observedAtUtc : null
+    },
+    {
+      id: "rada",
+      label: "Both teams observed",
+      condition: symmetryCondition,
+      code: symmetryCondition === "READY" ? "OK" : symmetryCondition === "DEGRADED" ? "W_STATUS_STALE" : "W_STATUS_MISSING",
+      message: summary ? `T ${summary.teamCounts.T} \xB7 CT ${summary.teamCounts.CT} \xB7 other ${summary.teamCounts.other} \xB7 positioned ${summary.positionedCount}/${summary.playerCount} \xB7 map ${summary.map || "unknown"}` : "No players observed yet",
+      action: summary && !summary.bothTeamsObserved ? "Only one side is being named. The offsets or the schema sweep are the likely fault; compare with the Rada process log." : "No action required.",
+      updatedAt: radarSnapshot ? radarSnapshot.observedAtUtc : null
+    }
+  ];
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    protocol: STATUS_PROTOCOL,
+    generatedAt: new Date(now).toISOString(),
+    condition: worstCondition([
+      feedCondition,
+      processCondition,
+      symmetryCondition
+    ]),
+    sources,
+    feed: radarSnapshot ? {
+      seq: radarSnapshot.seq,
+      emitterPid: radarSnapshot.emitterPid,
+      map: radarSnapshot.map,
+      observedAtUtc: radarSnapshot.observedAtUtc,
+      playerCount: radarSnapshot.players.length,
+      summary
+    } : null,
+    principal: res.locals.radaSession?.principal ?? null
+  });
+});
 if (process.env.N1SSAN_WEB_DIST) {
-  const webDistDirectory = path5.resolve(process.env.N1SSAN_WEB_DIST);
-  const webIndexFile = path5.join(webDistDirectory, "index.html");
+  const webDistDirectory = path7.resolve(process.env.N1SSAN_WEB_DIST);
+  const webIndexFile = path7.join(webDistDirectory, "index.html");
   app.get("/loadout", (_req, res, next) => {
     res.sendFile(webIndexFile, (err) => {
       if (err) next(err);
@@ -44915,17 +45944,31 @@ async function start() {
   await equipmentStore.initialize(armoryStore.read());
   await loadoutStore.initialize();
   await writeRuntimeMode("unknown");
+  try {
+    await writeJsonDocument(RADA_SWITCH_FILE, {
+      version: 1,
+      enabled: false,
+      agent: "",
+      withdrawnAtUtc: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  } catch (error) {
+    console.error("Rada switch could not be reset at start-up:", error);
+  }
   bridgeHttpServer = app.listen(PORT, HOST, () => {
     console.log(`n1ssan Bridge running at http://${HOST}:${PORT}`);
     console.log(`Health check: http://${HOST}:${PORT}/health`);
     console.log(`Latest received skins: http://${HOST}:${PORT}/skins`);
     console.log(`Persistent loadout data file: ${DATA_FILE}`);
     console.log(`Persistent Armory data file: ${ARMORY_FILE}`);
+    console.log(`Rada login: http://${HOST}:${PORT}/radar/login (administrator only)`);
   });
   browserSessionSweep = setInterval(() => {
     void stopBridgeAfterBrowserSession();
   }, 2e3);
   attachmentSyncTimer = setInterval(syncObservedAttachments, 2e3);
+  radarPollTimer = setInterval(() => {
+    void pollRadarFeed();
+  }, 100);
 }
 async function syncObservedAttachments() {
   try {

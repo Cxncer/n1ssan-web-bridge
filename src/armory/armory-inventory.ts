@@ -457,7 +457,7 @@ export function projectArmoryInventory(
       continue
     }
 
-    // A tool is one game item of its own definition, exactly as Lootline adds
+    // A tool is a game item of its own definition, exactly as Lootline adds
     // it: a Storage Unit, a Name Tag, the StatTrak Swap Tool or a Charm
     // Detachment Pack. Nothing is linked to anything else - CS2 keeps what is
     // put inside a Storage Unit - so the item projects from its definition alone.
@@ -481,25 +481,34 @@ export function projectArmoryInventory(
       const named = definitionIndex === 1201 && !!customName
       const createdAt = instance.createdAt ? Date.parse(instance.createdAt) : Number.NaN
 
-      items.push({
-        instanceId: instance.id,
-        definitionId: instance.definitionId,
-        definitionIndex,
-        paintKit: 0,
-        float: 0.001,
-        seed: 0,
-        statTrak: false,
-        quality: 4,
-        rarity: 1,
-        customName,
-        kind: 'tool',
-        ...(definitionIndex === DEF_CHARM_DETACH_PACK
-          ? { itemsCount: CHARM_DETACHMENTS_PER_PACK }
-          : {}),
-        ...(named && Number.isFinite(createdAt)
-          ? { modificationDate: Math.max(1, Math.floor(createdAt / 1000)) }
-          : {}),
-      })
+      // A tool stack is one game item per unit, exactly like a sticker stack:
+      // an account can hold many Storage Units (up to 100), and a quantity of
+      // two must reach CS2 as two units instead of one. Each extra copy gets a
+      // numbered id ("instance#1", "instance#2") so it has an identity of its
+      // own, while the plain instance id stays on the first copy - that is the
+      // id a unit's stored contents name, so keeping it is what stops an added
+      // unit from replacing the one that already holds items.
+      for (let copy = 0; copy < copies; ++copy) {
+        items.push({
+          instanceId: copy === 0 ? instance.id : `${instance.id}#${copy}`,
+          definitionId: instance.definitionId,
+          definitionIndex,
+          paintKit: 0,
+          float: 0.001,
+          seed: 0,
+          statTrak: false,
+          quality: 4,
+          rarity: 1,
+          customName,
+          kind: 'tool',
+          ...(definitionIndex === DEF_CHARM_DETACH_PACK
+            ? { itemsCount: CHARM_DETACHMENTS_PER_PACK }
+            : {}),
+          ...(named && Number.isFinite(createdAt)
+            ? { modificationDate: Math.max(1, Math.floor(createdAt / 1000)) }
+            : {}),
+        })
+      }
       continue
     }
 

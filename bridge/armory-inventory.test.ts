@@ -290,6 +290,34 @@ test("projects Lootline's tools as plain items of their own definition", () => {
   assert.equal(pack?.itemsCount, 3)
 })
 
+test('projects a tool stack as one game item per unit', () => {
+  // An account can hold up to a hundred Storage Units, so a quantity of three
+  // has to reach CS2 as three units. Each copy gets its own id - the runtime
+  // numbers stacked tools "instance#N" - while the first copy keeps the plain
+  // instance id, because a unit's stored contents name that id.
+  const result = projectArmoryInventory(
+    armoryWith([
+      instance({
+        id: 'unit-stack',
+        kind: 'tool',
+        definitionId: 'cs2:tool:external:tool-storage-unit',
+        quantity: 3,
+        customization: { float: null, seed: null, statTrak: null, customName: 'Vault' },
+      }),
+    ]),
+    buildArmoryCatalogue([]),
+    schema,
+  )
+
+  const units = result.document.items.filter(item => item.definitionIndex === 1201)
+  assert.deepEqual(units.map(item => item.instanceId), ['unit-stack', 'unit-stack#1', 'unit-stack#2'])
+  assert.equal(units.every(item => item.customName === 'Vault'), true)
+  // Every copy is the same labelled unit, so each carries the label date that
+  // makes CS2 offer "put in" straight away.
+  assert.equal(units.every(item => item.modificationDate === Math.floor(Date.parse(timestamp) / 1000)), true)
+  assert.equal(new Set(result.document.items.map(item => item.instanceId)).size, 3)
+})
+
 test('projects patches and collectibles without the browser catalogue', () => {
   // The Bridge catalogue only carries skins and knives. ByMykel's id number is
   // the CS2 definition index, so an added patch or pin reaches the game from

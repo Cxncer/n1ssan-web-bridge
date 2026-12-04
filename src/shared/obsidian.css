@@ -2572,3 +2572,9 @@ body,button,input,select{font-family:'Barlow',sans-serif}
 .storage-row strong{display:block;font:500 11px 'DM Mono',monospace;letter-spacing:.3px;color:#dfe9e2}
 .storage-row small{display:block;margin-top:4px;font-size:9.5px;color:#64726a}
 .storage-row .ob-button{flex:0 0 auto}
+
+/* Storage Unit detail card: everything inside one unit, in the catalogue's grid. */
+.obsidian-shell-redesign .ob-storage-dialog{width:min(760px,94vw)}
+.obsidian-shell-redesign .ob-storage-dialog .ob-add-skin-grid{max-height:min(48vh,440px);padding:4px 0 10px}
+.ob-storage-empty{display:flex;flex-direction:column;gap:6px;padding:22px 4px;text-align:center;font:500 12px 'DM Mono',monospace;letter-spacing:.2px;color:#dfe9e2}
+.ob-storage-empty span{font:400 11px 'Barlow',sans-serif;letter-spacing:0;color:#64726a}

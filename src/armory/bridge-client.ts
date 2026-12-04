@@ -182,6 +182,41 @@ export type ArmoryApplyResult = {
   }
 }
 
+export type ArmoryStorageContents = {
+  units: { instanceId: string; itemInstanceIds: string[] }[]
+}
+
+/** What each Storage Unit holds, as the native runtime recorded it. */
+export async function readArmoryStorage(
+  fetcher: ArmoryFetcher = fetch,
+): Promise<ArmoryStorageContents> {
+  let response: Response
+  try {
+    response = await fetcher(`${ARMORY_BRIDGE_URL}/armory/storage`)
+  } catch {
+    throw new ArmoryBridgeError(
+      'Could not connect to the n1ssan Bridge while reading the Storage Units.',
+      0,
+      'CONNECTION_FAILED',
+    )
+  }
+
+  const payload = await readJson(response)
+  if (!response.ok) throw responseError(payload, response.status)
+  const data = isRecord(payload) && isRecord(payload.data) ? payload.data : null
+  const units = data && Array.isArray(data.units) ? data.units : []
+
+  return {
+    units: units.flatMap(unit => {
+      if (!isRecord(unit) || typeof unit.instanceId !== 'string') return []
+      const itemInstanceIds = Array.isArray(unit.itemInstanceIds)
+        ? unit.itemInstanceIds.filter((id): id is string => typeof id === 'string')
+        : []
+      return [{ instanceId: unit.instanceId, itemInstanceIds }]
+    }),
+  }
+}
+
 export async function applyArmoryToGame(
   fetcher: ArmoryFetcher = fetch,
 ): Promise<ArmoryApplyResult> {

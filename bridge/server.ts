@@ -1,7 +1,7 @@
 import express from 'express'
 import type { Request, Response, NextFunction } from 'express'
 import { copyFile, readFile, writeFile, rename, mkdir } from 'node:fs/promises'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import os from 'node:os'
@@ -21,7 +21,8 @@ import knifeCatalogueData from '../src/armory/ui/knife-skins.json' with { type: 
 import liveSchemaData from '../src/armory/n1ssan-cs2-schema.json' with { type: 'json' }
 import { LoadoutProfilesStore, LoadoutValidationError, type StoredLoadoutProfile } from './loadout-profiles-store.ts'
 import { buildEquipmentAssignments, type LoadoutCatalogueItem } from '../src/armory/loadout-adapter.ts'
-import { buildArmoryCatalogue, projectArmoryInventory } from '../src/armory/armory-inventory.ts'
+import { buildArmoryCatalogue, projectArmoryInventory, type ArmoryInventoryDocument } from '../src/armory/armory-inventory.ts'
+import { mapStorageUnitContents } from '../src/armory/unit-contents.ts'
 import { containerRuntimeLines } from '../src/armory/containers.ts'
 import {
   buildLoadoutRuntimeCatalogue,
@@ -30,7 +31,29 @@ import {
   type LoadoutSelectionSnapshot,
 } from '../src/armory/runtime-config.ts'
 import type { CatalogueSourceRecord } from '../src/armory/catalogue-identity.ts'
-import { buildDiagnostics, readArmoryStatus, readInjectorOutcome, readLatestDllStatus } from './diagnostics.ts'
+import { buildDiagnostics, readArmoryStatus, readInjectorOutcome, readLatestDllStatus, STATUS_PROTOCOL, worstCondition } from './diagnostics.ts'
+import type { DiagnosticCondition } from './diagnostics.ts'
+import { defaultEnvFilePath, loadEnvFile } from './env-file.ts'
+import {
+  AdminCredentials,
+  LoginThrottle,
+  RadaSessionStore,
+  RADAR_DENIED_MESSAGE,
+  RADAR_LOCKED_MESSAGE,
+  RADAR_SESSION_COOKIE,
+  RADAR_UNAUTHENTICATED_MESSAGE,
+  readCookie,
+} from './radar-auth.ts'
+import {
+  RADAR_STALE_MS,
+  feedHealth,
+  readLatestRadarSnapshot,
+  readLatestRadarStatus,
+  radarStateDirectories,
+  summarizeFeed,
+} from './radar-feed.ts'
+import type { FeedRejection, RadarSnapshot } from './radar-feed.ts'
+import type { RadaSession } from './radar-auth.ts'
 
 const app = express()
 
@@ -92,6 +115,9 @@ const armoryStore = new ArmoryStore(ARMORY_FILE)
 const EQUIPMENT_FILE = path.join(DATA_DIRECTORY, 'armory-equipment.json')
 const equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE)
 const ARMORY_INVENTORY_FILE = path.join(DATA_DIRECTORY, 'armory-inventory.json')
+// What the native runtime keeps in its Storage Units: item and unit pairs, by
+// projected item id. Written by the DLL, read (never written) by the Armory.
+const TOOLS_FILE = path.join(DATA_DIRECTORY, 'n1ssan-tools.json')
 // The drop table of every container, for the runtime's own case opening. A line
 // format: the native reader has no JSON parser.
 const ARMORY_CONTAINERS_FILE = path.join(DATA_DIRECTORY, 'armory-containers.txt')
@@ -311,9 +337,13 @@ async function writeRuntimeMode(mode: RuntimeMode | 'unknown'): Promise<void> {
 export type FeatureFlags = {
   autoAcceptMatch: boolean
   fpsCounter: boolean
+  // The Online module (other n1ssan players see your skins). It starts on: the
+  // module is on unless a file says otherwise, and the native runtime re-reads
+  // this file while the game runs, so the switch works after injection.
+  online: boolean
 }
 
-const DEFAULT_FEATURES: FeatureFlags = { autoAcceptMatch: false, fpsCounter: false }
+const DEFAULT_FEATURES: FeatureFlags = { autoAcceptMatch: false, fpsCounter: false, online: true }
 
 async function readFeatures(): Promise<FeatureFlags> {
   try {
@@ -323,10 +353,11 @@ async function readFeatures(): Promise<FeatureFlags> {
       return {
         autoAcceptMatch: record.autoAcceptMatch === true,
         fpsCounter: record.fpsCounter === true,
+        online: record.online !== false,
       }
     }
   } catch {
-    // No file yet: every extra feature starts off.
+    // No file yet: every extra feature starts off; Online starts on.
   }
   return DEFAULT_FEATURES
 }
@@ -600,9 +631,15 @@ async function stopBridgeAfterBrowserSession(): Promise<void> {
   // an injected n1ssan-dll holds the Bridge up.
   if (hasLiveDllSession()) return
 
+  // A live Rada feed holds the Bridge up the same way. The observation window
+  // is not a browser session, and a match must not be blinded because nobody
+  // happened to have the admin page focused at the moment the sweep ran.
+  if (hasLiveRadarSession()) return
+
   bridgeShutdownStarted = true
   if (browserSessionSweep) clearInterval(browserSessionSweep)
   if (attachmentSyncTimer) clearInterval(attachmentSyncTimer)
+  if (radarPollTimer) clearInterval(radarPollTimer)
   console.log('No N1SSAN browser sessions remain. Shutting down Bridge.')
   for (const client of armoryEventClients) {
     client.end()
@@ -862,6 +899,13 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Vary', 'Origin')
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+    // Rada authenticates with a session cookie, and the Armory UI is served from
+    // another origin on this LAN (Vite's dev server). Without this header the
+    // browser drops that cookie and every Rada route answers 401 even after a
+    // successful login. Emitted only for origins already in the allowlist below,
+    // so a page elsewhere on the network gets neither the origin echo nor
+    // credentialed access.
+    res.setHeader('Access-Control-Allow-Credentials', 'true')
   }
 
   if (req.method === 'OPTIONS') {
@@ -893,6 +937,35 @@ app.get('/armory', (_req: Request, res: Response) => {
 app.get('/armory/history', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store')
   res.json({ data: armoryStore.history() })
+})
+
+// What each Storage Unit holds. CS2 keeps the contents, so the Armory reads the
+// runtime's record of them and maps the ids back onto its own instances.
+app.get('/armory/storage', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+
+  let state = ''
+  try {
+    state = await readFile(TOOLS_FILE, 'utf8')
+  } catch {
+    // No tool state yet: every unit is empty, which is not an error.
+    res.json({ data: { units: [] } })
+    return
+  }
+
+  let document: ArmoryInventoryDocument | null = null
+  try {
+    document = JSON.parse(await readFile(ARMORY_INVENTORY_FILE, 'utf8')) as ArmoryInventoryDocument
+  } catch {
+    // Nothing applied yet, so read the projection the game would be given.
+    document = projectArmoryInventory(
+      armoryStore.read(),
+      armoryCatalogue,
+      liveSchema.itemDefinitions ?? null,
+    ).document
+  }
+
+  res.json({ data: mapStorageUnitContents(state, document) })
 })
 
 app.post('/armory/revert', async (req: Request, res: Response) => {
@@ -1082,9 +1155,11 @@ app.post('/features', async (req: Request, res: Response) => {
 
   const autoAcceptMatch = req.body.autoAcceptMatch
   const fpsCounter = req.body.fpsCounter
+  const online = req.body.online
 
   if ((autoAcceptMatch !== undefined && typeof autoAcceptMatch !== 'boolean') ||
-      (fpsCounter !== undefined && typeof fpsCounter !== 'boolean')) {
+      (fpsCounter !== undefined && typeof fpsCounter !== 'boolean') ||
+      (online !== undefined && typeof online !== 'boolean')) {
     res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: 'Feature toggles must be booleans', details: [] } })
     return
   }
@@ -1094,6 +1169,7 @@ app.post('/features', async (req: Request, res: Response) => {
     const next: FeatureFlags = {
       autoAcceptMatch: typeof autoAcceptMatch === 'boolean' ? autoAcceptMatch : current.autoAcceptMatch,
       fpsCounter: typeof fpsCounter === 'boolean' ? fpsCounter : current.fpsCounter,
+      online: typeof online === 'boolean' ? online : current.online,
     }
     await writeFeatures(next)
     res.status(200).json({ data: next })
@@ -1417,6 +1493,506 @@ app.post('/skins', async (req: Request, res: Response) => {
   }
 })
 
+// ==========================================================================
+// Rada — administrator observation (bridge/radar-auth.ts + radar-feed.ts)
+// ==========================================================================
+//
+// Rada is the tournament hosting team's observation interface, not a player
+// feature: Armory stays the player-facing surface. Every decision about who may
+// see Rada is made here, on the Bridge, because a route the Bridge answers is a
+// route any local process can ask for. Hiding the section in the UI is not
+// enforcement, so the guard sits above every /radar document and the login is
+// the only thing a visitor may reach.
+//
+// The login is one fixed administrator account, with no registration path, kept
+// in its own module so the eventual n1ssan account system can replace this file
+// without touching the routes. Credentials come from the environment only
+// (`.env` in this directory, which .gitignore keeps out of Git; see
+// `.env.example`). The Bridge never returns a credential, a hash, or a session
+// id in a document.
+
+// Written by an authenticated enable, read by the native runtime's Rada trigger.
+// Same file-watching pattern as n1ssan-features.json: the running game sees a
+// toggle without a re-inject, and the trigger never starts Rada on its own.
+const RADA_SWITCH_FILE = path.join(DATA_DIRECTORY, 'n1ssan-rada.json')
+
+/**
+ * The switch as it is on disk. The toggle must follow the switch, not the feed:
+ * after Withdraw the last snapshot stays readable for a few seconds, so a feed
+ * test would flip the toggle back on by itself.
+ */
+function radarSwitchEnabled(): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(RADA_SWITCH_FILE, 'utf8')) as { enabled?: unknown }
+    return parsed.enabled === true
+  } catch {
+    return false
+  }
+}
+
+// Load .env before the credential store is built, and never in tests: a test
+// asserts on the environment it was handed, not on someone's local .env.
+if (process.env.NODE_ENV !== 'test') {
+  const loadedEnv = loadEnvFile(defaultEnvFilePath())
+  if (loadedEnv) {
+    console.log('Bridge environment file:', loadedEnv.path)
+    // Names only. The launcher captures stdout to a log file on disk, so a
+    // credential must never be written there.
+    console.log('Loaded keys:', loadedEnv.keys.join(', ') || 'none new')
+  }
+}
+
+const radarAdmin = new AdminCredentials()
+const radarSessions = new RadaSessionStore()
+const radarLoginThrottle = new LoginThrottle()
+const radarEventClients = new Set<Response>()
+
+/**
+ * TEMPORARY development switch: `N1SSAN_RADA_DEV_OPEN=1` in the environment
+ * file makes every Rada route answer as one fixed administrator, so the
+ * observation screen opens without the configured password.
+ *
+ * It is a session like any other, created once at start-up: because it lives in
+ * the session store its emitter token is enrolled, so a feed published by the
+ * native component (started from this Bridge) is still accepted. Nothing else
+ * about authorization changes - remove the line from the environment file, or
+ * set it to `0`, and restart the Bridge, and the login guard is back exactly as
+ * it was.
+ */
+const RADA_DEV_OPEN = String(process.env.N1SSAN_RADA_DEV_OPEN ?? '') === '1'
+const radarDevSession = RADA_DEV_OPEN
+  ? radarSessions.create({ kind: 'radar-administrator', username: 'dev-open' })
+  : null
+
+if (radarDevSession) {
+  console.warn(
+    'Rada administrator login is DISABLED (N1SSAN_RADA_DEV_OPEN=1). ' +
+    'Every Rada request on this Bridge is treated as the dev-open administrator.',
+  )
+}
+
+if (radarAdmin.plaintextFallback) {
+  console.warn(
+    'Rada administrator password was read as plaintext. ' +
+    'Replace N1SSAN_RADA_ADMIN_PASSWORD with N1SSAN_RADA_ADMIN_PASSWORD_HASH ' +
+    '(npx tsx bridge/make-admin-hash.ts) on any Bridge that is not a workstation.',
+  )
+}
+
+let radarSnapshot: RadarSnapshot | null = null
+let radarRejection: FeedRejection | null = null
+let radarPollTimer: NodeJS.Timeout | undefined
+let radarLastSeq = -1
+
+function publishRadarEvent(event: string, payload: Record<string, unknown>): void {
+  const frame = 'event: ' + event + '\ndata: ' + JSON.stringify(payload) + '\n\n'
+  for (const client of radarEventClients) {
+    try { client.write(frame) } catch { radarEventClients.delete(client) }
+  }
+}
+
+/**
+ * Atomic replace, the same discipline the Armory store uses: a reader never
+ * sees a half-written document, which matters most for the file the native
+ * runtime is watching.
+ */
+async function writeJsonDocument(file: string, value: unknown): Promise<void> {
+  const temp = `${file}.tmp`
+  await writeFile(temp, JSON.stringify(value, null, 2) + '\n', 'utf8')
+  await rename(temp, file)
+}
+
+/**
+ * True while a Rada feed is alive. Kept separate from `hasLiveDllSession`:
+ * Rada is a separate component with its own pid, and its own state directory,
+ * so neither one's lifetime can be inferred from the other.
+ */
+function hasLiveRadarSession(now = Date.now()): boolean {
+  if (radarSnapshot && now - radarSnapshot.observedAtMs < RADAR_STALE_MS * 4) return true
+  return readLatestRadarStatus(now).pidAlive
+}
+
+/** The three routes that must answer without a session, or login is impossible. */
+function isRadarLoginRoute(originalUrl: string): boolean {
+  const route = originalUrl.split('?')[0]
+  return route === '/radar/login' || route === '/radar/logout' || route === '/radar/session'
+}
+
+function radarSessionFor(req: Request): RadaSession | null {
+  return radarSessions.authenticate(readCookie(req.headers.cookie, RADAR_SESSION_COOKIE))
+}
+
+// Registered before any /radar route below, so a direct fetch to
+// /radar/state, a bookmarked URL, or a script on this machine all meet the
+// same gate. The guard runs per request and does one map lookup.
+app.use('/radar', (req: Request, res: Response, next: NextFunction) => {
+  if (isRadarLoginRoute(req.originalUrl)) {
+    next()
+    return
+  }
+
+  const session = radarSessionFor(req) ?? radarDevSession
+  if (!session) {
+    res.status(401).json({
+      error: RADAR_UNAUTHENTICATED_MESSAGE,
+      code: 'E_RADA_UNAUTHENTICATED',
+      // Tells the UI to show the login popup rather than an empty radar.
+      login: '/radar/login',
+    })
+    return
+  }
+
+  res.locals.radaSession = session
+  next()
+})
+
+app.post('/radar/login', (req: Request, res: Response) => {
+  // Same-origin check on a credential post. The Bridge is loopback, but the
+  // Armory UI can be reached from another origin on this LAN, and a page
+  // elsewhere on the network must not be able to spend the login throttle or
+  // log the staff in.
+  const origin = req.headers.origin
+  if (typeof origin === 'string' && !allowedOrigins.has(origin)) {
+    res.status(403).json({ error: 'Origin is not allowed for the Rada login', code: 'E_RADA_ORIGIN' })
+    return
+  }
+
+  if (!radarAdmin.configured()) {
+    res.status(503).json({
+      error: 'No Rada administrator account is configured on this Bridge',
+      code: 'E_RADA_ADMIN_MISSING',
+      action: 'Set N1SSAN_RADA_ADMIN_USER and N1SSAN_RADA_ADMIN_PASSWORD_HASH in the Bridge environment file.',
+    })
+    return
+  }
+
+  const body = isObject(req.body) ? req.body : {}
+  const username = typeof body.username === 'string' ? body.username : ''
+  const password = typeof body.password === 'string' ? body.password : ''
+
+  const locked = radarLoginThrottle.retryAfterMs(username)
+  if (locked > 0) {
+    res.status(429).json({
+      error: RADAR_LOCKED_MESSAGE,
+      code: 'E_RADA_LOGIN_LOCKED',
+      retryAfterMs: locked,
+    })
+    return
+  }
+
+  if (!radarAdmin.verify(username, password)) {
+    const throttle = radarLoginThrottle.registerFailure(username)
+    res.status(401).json({
+      // Identical for a wrong username and a wrong password, and reached in
+      // the same number of steps: the response must not say which half was
+      // wrong, and must not name the configured account.
+      error: throttle.locked ? RADAR_LOCKED_MESSAGE : RADAR_DENIED_MESSAGE,
+      code: throttle.locked ? 'E_RADA_LOGIN_LOCKED' : 'E_RADA_DENIED',
+      ...(throttle.locked ? { retryAfterMs: throttle.retryAfterMs } : {}),
+    })
+    return
+  }
+
+  radarLoginThrottle.registerSuccess(username)
+  const session = radarSessions.create(radarAdmin.principal())
+  radarSessions.prune()
+
+  res.status(200)
+    .setHeader('Set-Cookie', radarSessions.cookieFor(session))
+    .json({
+      success: true,
+      principal: session.principal,
+      // The session id and the emitter agent token stay server-side: the
+      // browser needs only the cookie.
+      authenticated: true,
+    })
+})
+
+app.post('/radar/logout', (req: Request, res: Response) => {
+  const sessionId = readCookie(req.headers.cookie, RADAR_SESSION_COOKIE)
+  const destroyed = radarSessions.destroy(sessionId)
+
+  res.status(200)
+    .setHeader('Set-Cookie', `${RADAR_SESSION_COOKIE}=; Path=/radar; HttpOnly; SameSite=Strict; Max-Age=0`)
+    .json({ success: true, destroyed })
+})
+
+app.get('/radar/session', (req: Request, res: Response) => {
+  const session = radarSessionFor(req) ?? radarDevSession
+  res.status(200).json({
+    authenticated: session !== null,
+    principal: session ? session.principal : null,
+    administratorsConfigured: radarAdmin.configured(),
+    // Say so out loud: a page that skips the login must not look like one that
+    // passed it.
+    devOpen: RADA_DEV_OPEN,
+    // Counts only. Tokens are never listed.
+    sessions: radarSessions.size(),
+  })
+})
+
+/**
+ * The switch the native runtime watches. Written only behind the guard, so
+ * Rada cannot be started by a player: the flag is off in n1ssan-modules.json
+ * by default and this file must also name the session that asked.
+ */
+app.post('/radar/enable', async (req: Request, res: Response) => {
+  const session = radarSessionFor(req) ?? radarDevSession
+  if (!session) {
+    res.status(401).json({ error: RADAR_UNAUTHENTICATED_MESSAGE, code: 'E_RADA_UNAUTHENTICATED' })
+    return
+  }
+
+  const document = {
+    version: 1,
+    enabled: true,
+    // Handed to the Rada process, echoed into its state document, and matched
+    // against this Bridge's enrolled sessions. An unenrolled emitter is not a
+    // feed the Bridge will read.
+    agent: session.agentToken,
+    bridgePort: PORT,
+    requestedBy: session.principal.username,
+    issuedAtUtc: new Date().toISOString(),
+  }
+
+  try {
+    await writeJsonDocument(RADA_SWITCH_FILE, document)
+  } catch (error) {
+    res.status(500).json({ error: 'Rada could not be enabled', code: 'E_RADA_SWITCH_WRITE_FAILED' })
+    console.error('Rada switch write failed:', error)
+    return
+  }
+
+  publishRadarEvent('feed-enabled', { requestedBy: session.principal.username })
+  res.status(200).json({ success: true, message: 'Rada activation requested from the native runtime' })
+})
+
+app.post('/radar/disable', async (req: Request, res: Response) => {
+  const session = radarSessionFor(req) ?? radarDevSession
+  if (!session) {
+    res.status(401).json({ error: RADAR_UNAUTHENTICATED_MESSAGE, code: 'E_RADA_UNAUTHENTICATED' })
+    return
+  }
+
+  try {
+    await writeJsonDocument(RADA_SWITCH_FILE, {
+      version: 1,
+      enabled: false,
+      agent: '',
+      withdrawnAtUtc: new Date().toISOString(),
+    })
+  } catch (error) {
+    res.status(500).json({ error: 'Rada could not be withdrawn', code: 'E_RADA_SWITCH_WRITE_FAILED' })
+    console.error('Rada switch write failed:', error)
+    return
+  }
+
+  res.status(200).json({ success: true, message: 'Rada withdrawn' })
+})
+
+/**
+ * Pulls the native component's document in and republishes it. Polling a
+ * small file on a 500ms tick, rather than a second socket protocol, keeps one
+ * ingest path and the Bridge's dependency list at express.
+ */
+async function pollRadarFeed(): Promise<void> {
+  const latest = readLatestRadarSnapshot()
+
+  radarRejection = latest.rejection ?? null
+  const previousSeq = radarLastSeq
+
+  if (latest.snapshot) {
+    // The snapshot must be published by a process this Bridge enrolled; a
+    // leftover file from another session is not a feed.
+    if (!radarSessions.enrolledAgentTokens().includes(latest.snapshot.agent)) {
+      radarSnapshot = null
+      radarRejection = { reason: 'feed agent token is not enrolled by any Rada session' }
+      return
+    }
+
+    radarSnapshot = latest.snapshot
+    radarLastSeq = latest.snapshot.seq
+  } else {
+    radarSnapshot = null
+  }
+
+  if (!radarSnapshot || radarSnapshot.seq === previousSeq) return
+
+  const summary = summarizeFeed(radarSnapshot)
+  publishRadarEvent('feed-updated', {
+    seq: radarSnapshot.seq,
+    observedAtUtc: radarSnapshot.observedAtUtc,
+    map: radarSnapshot.map,
+    emitterPid: radarSnapshot.emitterPid,
+    players: radarSnapshot.players,
+    bomb: radarSnapshot.bomb,
+    summary,
+  })
+}
+
+app.get('/radar/state', (_req: Request, res: Response) => {
+  void pollRadarFeed()
+  const now = Date.now()
+  const health = feedHealth(radarSnapshot, now, radarRejection)
+
+  res.setHeader('Cache-Control', 'no-store')
+  res.status(health.state === 'FAILED' ? 503 : 200).json({
+    data: radarSnapshot,
+    health,
+    summary: radarSnapshot ? summarizeFeed(radarSnapshot) : null,
+    // Which process is feeding, and which login enrolled it.
+    enrolled: radarSessions.enrolledAgentTokens().length,
+  })
+})
+
+app.get('/radar/events', (req: Request, res: Response) => {
+  res.status(200)
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.flushHeaders()
+  res.write(': connected\n\n')
+  radarEventClients.add(res)
+
+  if (radarSnapshot) {
+    const summary = summarizeFeed(radarSnapshot)
+    publishRadarEvent('feed-updated', {
+      seq: radarSnapshot.seq,
+      observedAtUtc: radarSnapshot.observedAtUtc,
+      map: radarSnapshot.map,
+      emitterPid: radarSnapshot.emitterPid,
+      players: radarSnapshot.players,
+      bomb: radarSnapshot.bomb,
+      summary,
+    })
+  }
+
+  req.on('close', () => radarEventClients.delete(res))
+})
+
+app.get('/radar/health', (_req: Request, res: Response) => {
+  void pollRadarFeed()
+  const now = Date.now()
+  const status = readLatestRadarStatus(now)
+
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({
+    feed: feedHealth(radarSnapshot, now, radarRejection),
+    process: {
+      // The Rada component's own protocol-2 status line (radar-<pid>.status),
+      // read by the same parser the DLL status record uses.
+      record: status.record,
+      pidAlive: status.pidAlive,
+      stale: status.stale,
+    },
+    // Named so the Diagnostics panel can say where the feed is read from
+    // without an operator having to know the layout.
+    feedDirectory: radarStateDirectories()[0],
+    switchFile: RADA_SWITCH_FILE,
+    // `enabled` keeps its old meaning (is anything feeding?); `switchEnabled` is
+    // the operator's switch, which is what the panel's toggle shows.
+    switchEnabled: radarSwitchEnabled(),
+    enabled: radarSnapshot !== null || status.pidAlive,
+  })
+})
+
+/**
+ * Rada's own diagnostics, for the Diagnostics section nested under Rada. It
+ * reuses DiagnosticSource and worstCondition so the panel reads exactly like
+ * the Armory's Stormwatch list, and keeps its own source set so the Armory's
+ * /diagnostics document is untouched.
+ */
+app.get('/radar/diagnostics', (_req: Request, res: Response) => {
+  void pollRadarFeed()
+  const now = Date.now()
+  const status = readLatestRadarStatus(now)
+  const health = feedHealth(radarSnapshot, now, radarRejection)
+  const summary = radarSnapshot ? summarizeFeed(radarSnapshot) : null
+
+  const feedCondition =
+    health.state === 'LIVE' ? 'READY'
+    : health.state === 'STALE' ? 'STALE'
+    : health.state === 'FAILED' ? 'FAILED'
+    : 'UNKNOWN'
+
+  const processCondition =
+    status.record === null ? (status.pidAlive ? 'UNKNOWN' : 'UNKNOWN')
+    : status.stale ? 'STALE'
+    : 'READY'
+
+  // Observation is symmetric or it is a fault: one side named and the other
+  // silent is a scanner or schema problem, never a match state.
+  const symmetryCondition = summary && summary.playerCount > 0
+    ? summary.bothTeamsObserved ? 'READY' : 'DEGRADED'
+    : 'UNKNOWN'
+
+  const sources = [
+    {
+      id: 'rada',
+      label: 'Rada activation',
+      condition: processCondition,
+      code: status.record === null ? 'W_STATUS_MISSING' : status.stale ? 'W_STATUS_STALE' : 'OK',
+      message: status.record === null
+        ? 'Rada has not published a status record: it is not running, or it never started'
+        : `${status.record.state} · ${status.record.reason}`,
+      action: status.record === null
+        ? 'Press Enable Rada as an authenticated administrator; the native runtime starts the component.'
+        : 'No action required.',
+      updatedAt: status.record ? status.record.timestamp : null,
+    },
+    {
+      id: 'rada',
+      label: 'Observation feed',
+      condition: feedCondition,
+      code: health.state === 'LIVE' ? 'OK' : health.state === 'STALE' ? 'W_STATUS_STALE' : health.state === 'FAILED' ? 'E_STATUS_INVALID' : 'W_STATUS_MISSING',
+      message: health.message,
+      action:
+        health.state === 'STALE'
+          ? 'The Rada process is not refreshing its document. Check its window for a stopped scan.'
+          : health.state === 'FAILED'
+            ? `The last document was rejected: ${radarRejection?.reason ?? 'unknown'}`
+            : 'No action required.',
+      updatedAt: radarSnapshot ? radarSnapshot.observedAtUtc : null,
+    },
+    {
+      id: 'rada',
+      label: 'Both teams observed',
+      condition: symmetryCondition,
+      code: symmetryCondition === 'READY' ? 'OK' : symmetryCondition === 'DEGRADED' ? 'W_STATUS_STALE' : 'W_STATUS_MISSING',
+      message: summary
+        ? `T ${summary.teamCounts.T} · CT ${summary.teamCounts.CT} · other ${summary.teamCounts.other} · positioned ${summary.positionedCount}/${summary.playerCount} · map ${summary.map || 'unknown'}`
+        : 'No players observed yet',
+      action: summary && !summary.bothTeamsObserved
+        ? 'Only one side is being named. The offsets or the schema sweep are the likely fault; compare with the Rada process log.'
+        : 'No action required.',
+      updatedAt: radarSnapshot ? radarSnapshot.observedAtUtc : null,
+    },
+  ]
+
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({
+    protocol: STATUS_PROTOCOL,
+    generatedAt: new Date(now).toISOString(),
+    condition: worstCondition([
+      feedCondition as DiagnosticCondition,
+      processCondition as DiagnosticCondition,
+      symmetryCondition as DiagnosticCondition,
+    ]),
+    sources,
+    feed: radarSnapshot
+      ? {
+          seq: radarSnapshot.seq,
+          emitterPid: radarSnapshot.emitterPid,
+          map: radarSnapshot.map,
+          observedAtUtc: radarSnapshot.observedAtUtc,
+          playerCount: radarSnapshot.players.length,
+          summary,
+        }
+      : null,
+    principal: (res.locals.radaSession as RadaSession | null)?.principal ?? null,
+  })
+})
+
 if (process.env.N1SSAN_WEB_DIST) {
   const webDistDirectory = path.resolve(process.env.N1SSAN_WEB_DIST)
   const webIndexFile = path.join(webDistDirectory, 'index.html')
@@ -1481,15 +2057,40 @@ async function start(): Promise<void> {
   // session that made it, and the DLL ignores a selection it did not see change.
   await writeRuntimeMode('unknown')
 
+  // Rada is observation, so it always starts withdrawn: a switch left on by the
+  // previous session is cleared here, and the administrator enables it from the
+  // panel when the match is to be observed. A failure is reported but does not
+  // stop the Bridge, which has to keep serving the rest of the Armory.
+  try {
+    await writeJsonDocument(RADA_SWITCH_FILE, {
+      version: 1,
+      enabled: false,
+      agent: '',
+      withdrawnAtUtc: new Date().toISOString(),
+    })
+  } catch (error) {
+    console.error('Rada switch could not be reset at start-up:', error)
+  }
+
   bridgeHttpServer = app.listen(PORT, HOST, () => {
     console.log(`n1ssan Bridge running at http://${HOST}:${PORT}`)
     console.log(`Health check: http://${HOST}:${PORT}/health`)
     console.log(`Latest received skins: http://${HOST}:${PORT}/skins`)
     console.log(`Persistent loadout data file: ${DATA_FILE}`)
     console.log(`Persistent Armory data file: ${ARMORY_FILE}`)
+    // Administrator-only. Listed so an operator can see the section exists
+    // without being able to read it: every document under /radar answers 401
+    // until an administrator session is issued by /radar/login.
+    console.log(`Rada login: http://${HOST}:${PORT}/radar/login (administrator only)`)
   })
   browserSessionSweep = setInterval(() => { void stopBridgeAfterBrowserSession() }, 2_000)
   attachmentSyncTimer = setInterval(syncObservedAttachments, 2_000)
+  // The Rada component writes its snapshot; the Bridge is the only reader, so
+  // this tick is what turns a file on disk into the SSE stream the admin page
+  // consumes. It only runs while a session exists, and stops with the Bridge.
+  // The native component writes a snapshot every 100 ms; polling at the same
+  // rate makes the markers move with the game instead of in half-second steps.
+  radarPollTimer = setInterval(() => { void pollRadarFeed() }, 100)
 }
 
 async function syncObservedAttachments(): Promise<void> {

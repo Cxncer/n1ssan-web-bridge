@@ -1,0 +1,287 @@
+/* RadaPanel — page chrome and board markers.
+ *
+ * The stage itself (two rosters, the radar, the player cards) is laid out with
+ * Tailwind utilities in RadaPanel.tsx, following the CS2 Web Radar frame. This
+ * file keeps the parts CSS is better at: the section chrome (login note, the
+ * observation switch, diagnostics) which follows the Armory's own tokens, plus
+ * the absolutely positioned radar markers, whose coordinates arrive from the
+ * feed every frame and are easier to keep in one place here.
+ */
+
+.ob-rada-panel {
+  --rada-t: #d99a5c;
+  --rada-ct: #7cb2dd;
+  --rada-dead: #6a746e;
+}
+
+.ob-rada-head h2 {
+  margin: 12px 0 10px;
+  font: 500 clamp(30px, 4vw, 44px) / 1.02 'Barlow', sans-serif;
+  letter-spacing: -1.6px;
+  color: var(--n1-text);
+}
+
+.ob-rada-head h2 span {
+  color: #91a699;
+}
+
+.ob-rada-head p {
+  max-width: 660px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--n1-text-muted);
+}
+
+.ob-rada-feed {
+  margin-top: 18px;
+}
+
+.ob-rada-note {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--n1-border);
+  border-radius: var(--n1-radius-md);
+  background: var(--n1-surface-1);
+  color: var(--n1-text-secondary);
+  font-size: 11px;
+}
+
+.ob-rada-summary {
+  margin: 12px 0 0;
+}
+
+.ob-rada-summary em {
+  display: block;
+  font: 400 10px 'Barlow', sans-serif;
+  font-style: normal;
+  letter-spacing: 0.02em;
+  color: var(--n1-warning);
+}
+
+/* ------------------------------------------------------------------ board */
+
+/* No map name, or no art: the board is still drawn, as a plain grid, so the
+   markers always have somewhere to sit and the coordinate readout has a frame. */
+.rada-board-plain {
+  background:
+    repeating-linear-gradient(0deg, #ffffff14 0 1px, transparent 1px 44px),
+    repeating-linear-gradient(90deg, #ffffff14 0 1px, transparent 1px 44px),
+    radial-gradient(62% 62% at 50% 48%, #6a6a6a 0%, #4d4d4d 76%);
+  border-radius: 12px;
+}
+
+.rada-map-note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: end center;
+  margin: 0;
+  padding: 16px;
+  text-align: center;
+  color: #efe9e0cc;
+  font: 10px 'DM Mono', monospace;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+/* The board's marker wrapper: the dot rotates, the name never does. */
+.rada-marker-wrap {
+  position: absolute;
+  z-index: 2;
+  width: 0;
+  height: 0;
+}
+
+.rada-marker {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50% 50% 50% 0;
+  background: var(--rada-t);
+  box-shadow: 0 0 0 1px #0b0e0c, 0 0 10px rgba(217, 154, 92, 0.55);
+}
+
+.rada-board-plain .rada-marker {
+  border-radius: 50%;
+}
+
+.rada-marker.side-ct {
+  background: var(--rada-ct);
+  box-shadow: 0 0 0 1px #0b0e0c, 0 0 10px rgba(124, 178, 221, 0.55);
+}
+
+.rada-marker.side-other {
+  background: var(--rada-dead);
+  box-shadow: 0 0 0 1px #0b0e0c;
+}
+
+.rada-marker.is-dead {
+  background: var(--rada-dead);
+  opacity: 0.4;
+  box-shadow: none;
+}
+
+.rada-marker-name {
+  position: absolute;
+  left: 10px;
+  top: -8px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #101210cc;
+  color: #f0ece5;
+  font: 9px 'DM Mono', monospace;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.rada-bomb {
+  position: absolute;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border-radius: 3px;
+  background: var(--n1-danger-strong);
+  box-shadow: 0 0 0 1px #0b0e0c, 0 0 14px rgba(229, 72, 77, 0.7);
+  animation: rada-bomb-pulse 1s ease-in-out infinite;
+}
+
+.rada-fuse {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border: 1px solid #51312e;
+  border-radius: 999px;
+  background: #1a1f1cd9;
+  color: var(--n1-warning);
+  font: 10px 'DM Mono', monospace;
+  letter-spacing: 0.08em;
+}
+
+@keyframes rada-bomb-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* ------------------------------------------------------------- switch */
+
+.ob-rada-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.ob-rada-switch small {
+  color: var(--n1-text-muted);
+  font-size: 11px;
+}
+
+.rada-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rada-toggle input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+
+.rada-toggle-track {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border: 1px solid var(--n1-border-strong);
+  border-radius: 999px;
+  background: #1a201c;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.rada-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #6c7a71;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.rada-toggle input:checked + .rada-toggle-track {
+  border-color: #4d6a52;
+  background: #2c4433;
+}
+
+.rada-toggle input:checked + .rada-toggle-track .rada-toggle-thumb {
+  transform: translateX(20px);
+  background: #b7d8a6;
+}
+
+.rada-toggle input:focus-visible + .rada-toggle-track {
+  outline: 2px solid #9ccf9d;
+  outline-offset: 2px;
+}
+
+.rada-toggle input:disabled + .rada-toggle-track {
+  opacity: 0.5;
+}
+
+.rada-toggle-label {
+  color: var(--n1-text-secondary);
+  font: 11px 'DM Mono', monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* --------------------------------------------------------- diagnostics */
+
+.ob-rada-diagnostics {
+  margin-top: 18px;
+  border: 1px solid var(--n1-border);
+  border-radius: 12px;
+  background: var(--n1-surface-1);
+}
+
+.ob-rada-diagnostics summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--n1-text-secondary);
+  font: 600 12px 'Barlow', sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ob-rada-diagnostics summary::-webkit-details-marker { display: none; }
+
+.ob-rada-diagnostics summary small {
+  margin-left: auto;
+  color: var(--n1-text-muted);
+  font: 10px 'DM Mono', monospace;
+  letter-spacing: 0.05em;
+}
+
+.ob-rada-diagnostics summary::after {
+  content: '+';
+  color: var(--n1-text-muted);
+  font: 14px 'DM Mono', monospace;
+}
+
+.ob-rada-diagnostics[open] summary::after { content: '–'; }
+
+.ob-rada-diagnostics-body {
+  padding: 0 16px 16px;
+}

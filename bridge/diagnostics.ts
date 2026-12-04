@@ -33,7 +33,9 @@ export type DllStatusRecord = {
 }
 
 export type DiagnosticSource = {
-  id: 'dll' | 'bridge' | 'injector' | 'armory' | 'equipment'
+  // 'rada' is the administrator observation feed (bridge/radar-feed.ts). Added
+  // per contracts.md §8: a new source means a new id here plus a producer.
+  id: 'dll' | 'bridge' | 'injector' | 'armory' | 'equipment' | 'rada'
   label: string
   condition: DiagnosticCondition
   code: DiagnosticCode

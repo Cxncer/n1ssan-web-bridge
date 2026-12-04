@@ -6,7 +6,7 @@ import {
   type ObsidianInventoryProfile,
 } from '../obsidian-adapter'
 import { migrateLegacyInventory } from '../migrate-legacy'
-import { ArmoryBridgeError, applyArmoryToGame, readArmoryDocument, readArmoryHistory, revertArmoryDocument, writeArmoryDocument } from '../bridge-client'
+import { ArmoryBridgeError, applyArmoryToGame, readArmoryDocument, readArmoryHistory, readArmoryStorage, revertArmoryDocument, writeArmoryDocument } from '../bridge-client'
 import { catalogueDefinitionId, toCatalogueDefinition } from '../catalogue-identity'
 import '../../shared/obsidian.css'
 import rickshawImage from '../../../assets/images/Rickshaw-clay.jpg'
@@ -14,6 +14,11 @@ import n1ssanLogo from '../../../assets/icons/n1ssan-icon-white.png'
 import LineSidebar from '../../shared/components/LineSidebar'
 import { ShimmerButton } from '../../shared/components/ShimmerButton'
 import { BackToTop } from '../../shared/components/BackToTop'
+// Rada is the administrator-only observation section: Home → Armory → Rada, with
+// Diagnostics nested inside it. Rendered only for the 'rada' page; its data comes
+// from the Bridge's /radar routes, which answer 401 without an administrator
+// session, so nothing here can expose Rada by itself.
+import RadaPanel from './RadaPanel'
 import { AppVersion } from '../../shared/components/AppVersion'
 import { LoadingPill } from '../../shared/components/LoadingPill'
 import { SearchSuggestions, readRecentSearches, rememberSearch } from '../../shared/components/SearchSuggestions'
@@ -28,6 +33,7 @@ import { OverviewCard } from './components/OverviewCard'
 import { ProfileCard } from './components/ProfileCard'
 import ObsidianDropdown from '../../shared/components/ObsidianDropdown'
 import AddToInventoryDialog from './components/AddToInventoryDialog'
+import AddtoInvSkinCard from './components/AddtoInvSkinCard'
 import { containerCatalogueRows } from '../containers'
 import {
   getCategory,
@@ -52,6 +58,15 @@ const normalizeItem = (item: InventoryItem): InventoryItem => ({ ...item, kind: 
 const normalizeItems = (items: InventoryItem[]) => { const normalized = items.map(normalizeItem), merged: InventoryItem[] = []; for (const item of normalized) { if (item.kind === 'skin') { merged.push(item); continue } const existing = merged.find(x => x.kind === item.kind && x.definitionId === item.definitionId && (x.seed ?? '') === (item.seed ?? '')); if (existing) existing.quantity = (existing.quantity ?? 1) + (item.quantity ?? 1); else merged.push(item) } return merged }
 const profileId = () => `profile-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
 const STORAGE_KEY = 'n1ssan-obsidian-preview-v1'
+// A Storage Unit holds up to 1000 items (the native runtime's CASKET_CAPACITY).
+const STORAGE_UNIT_CAPACITY = 1000
+// What the catalogue's card calls an item: a weapon skin keeps its category,
+// everything else its own kind.
+const cardTypeLabel = (item: InventoryItem, skin: Skin) => {
+  const kind = item.kind ?? 'skin'
+  if (kind === 'skin') return getCategory(skin)
+  return kind === 'sticker' ? 'Sticker' : kind === 'charm' ? 'Charm' : kind === 'graffiti' ? 'Graffiti' : kind === 'music_kit' ? 'Music Kit' : kind === 'patch' ? 'Patch' : kind === 'collectible' ? 'Collectible' : kind === 'case' ? 'Case' : kind === 'key' ? 'Key' : 'Tool'
+}
 
 export default function ObsidianApp() {
   useEffect(() => {
@@ -96,8 +111,8 @@ export default function ObsidianApp() {
   const [category, setCategory] = useState('All items')
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('Recently Added')
-  const [dialog, setDialog] = useState<'add' | 'detail' | 'profiles' | 'diagnostics' | 'customize' | 'quantity' | 'swap' | null>(null)
-  const [page, setPage] = useState<'home' | 'inventory'>('home')
+  const [dialog, setDialog] = useState<'add' | 'detail' | 'storage' | 'profiles' | 'diagnostics' | 'customize' | 'quantity' | 'swap' | null>(null)
+  const [page, setPage] = useState<'home' | 'inventory' | 'rada'>('home')
   const [activeNavIndex, setActiveNavIndex] = useState(0)
   const [pendingSkin, setPendingSkin] = useState<Skin | null>(null)
   const [pendingQuantity, setPendingQuantity] = useState(1)
@@ -109,6 +124,13 @@ export default function ObsidianApp() {
   const [pendingSouvenir, setPendingSouvenir] = useState(false)
   const [pendingName, setPendingName] = useState('')
   const [selectedInstance, setSelectedInstance] = useState<string | null>(null)
+  // What each Storage Unit holds, keyed by the unit's instance id. The contents
+  // live in CS2, so the Bridge's copy of the runtime's record is read here.
+  const [storageContents, setStorageContents] = useState<Record<string, string[]>>({})
+  const [storageLoading, setStorageLoading] = useState(false)
+  // The unit a stored item's details were opened from, so they can go back to
+  // the grid they came from instead of closing it.
+  const [storageReturnUnit, setStorageReturnUnit] = useState<string | null>(null)
   const [profileName, setProfileName] = useState('')
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null)
   const [editingProfileName, setEditingProfileName] = useState('')
@@ -237,6 +259,7 @@ export default function ObsidianApp() {
       ? skin.kind === 'sticker' && skin.stickerKitId === kitId
       : skin.kind === 'charm' && skin.keychainId === kitId
   )?.image
+  const byInstance = useMemo(() => new Map(owned.map(entry => [entry.item.instanceId, entry] as const)), [owned])
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
     const result = owned.filter(({ skin }) => {
@@ -250,6 +273,18 @@ export default function ObsidianApp() {
     return result
   }, [owned, search, category, sort])
   const selected = owned.find(x => x.item.instanceId === selectedInstance)
+  const storageUnit = selected && isStorageUnit(selected.skin) ? selected : undefined
+  // One card per stored item; a stack's copies each project as their own item
+  // ("instance#1", "instance#2"), so the suffix is dropped to find the instance.
+  const storageEntries = useMemo(() => {
+    if (!storageUnit) return [] as { item: InventoryItem; skin: Skin }[]
+    const entries: { item: InventoryItem; skin: Skin }[] = []
+    for (const id of storageContents[storageUnit.item.instanceId] ?? []) {
+      const entry = byInstance.get(id.split('#')[0])
+      if (entry) entries.push(entry)
+    }
+    return entries
+  }, [storageUnit, storageContents, byInstance])
   const searching = search.trim().length > 0
   const counts = ['Rifles','Pistols','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits','Patches','Collectibles','Cases','Keys','Tools'].map(label => ({ label, count: owned.filter(x => getCategory(x.skin) === label).reduce((n,x) => n + (x.item.quantity ?? 1), 0) }))
   const totalUnits = items.reduce((n,item) => n + (item.quantity ?? 1), 0)
@@ -520,8 +555,26 @@ export default function ObsidianApp() {
 
   const removeSelected = () => {
     if (!selected) return
-    updateItems(items.filter(item => item.instanceId !== selected.item.instanceId)); setSelectedInstance(null); setDialog(null); setNotice('Item removed from inventory')
+    updateItems(items.filter(item => item.instanceId !== selected.item.instanceId)); setSelectedInstance(null); setStorageReturnUnit(null); setDialog(null); setNotice('Item removed from inventory')
   }
+  // The unit's card asks for its contents when it opens: what CS2 put inside is
+  // the runtime's record, not the profile's.
+  useEffect(() => {
+    if (dialog !== 'storage') return
+    let cancelled = false
+    setStorageLoading(true)
+    readArmoryStorage()
+      .then(contents => {
+        if (cancelled) return
+        const next: Record<string, string[]> = {}
+        for (const unit of contents.units) next[unit.instanceId] = unit.itemInstanceIds
+        setStorageContents(next)
+      })
+      .catch(() => { if (!cancelled) setNotice('Could not read what the Storage Unit holds') })
+      .finally(() => { if (!cancelled) setStorageLoading(false) })
+    return () => { cancelled = true }
+  }, [dialog])
+
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(''), 3000)
@@ -821,7 +874,7 @@ export default function ObsidianApp() {
       <LineSidebar
         key={activeNavIndex}
         className="ob-line-nav"
-        items={['Home', 'Armory', 'Diagnostics']}
+        items={['Home', 'Armory', 'Rada']}
         accentColor="#a855f7"
         textColor="#a1a1aa"
         markerColor="#3f3f46"
@@ -842,7 +895,12 @@ export default function ObsidianApp() {
           setActiveNavIndex(index)
           if (index === 0) setPage('home')
           if (index === 1) setPage('inventory')
-          if (index === 2) setDialog('diagnostics')
+          // Rada is administrator-only, and the page itself proves that: it
+          // renders whatever the Bridge's /radar routes return, which is a login
+          // prompt until an authenticated session exists. Diagnostics now nests
+          // inside Rada per the tournament navigation, so the Armory's own health
+          // panel keeps a control on this page rather than losing its entry.
+          if (index === 2) setPage('rada')
         }}
       />
       {page === 'inventory' && features && <div className="ob-extra-features">
@@ -859,7 +917,7 @@ export default function ObsidianApp() {
     </div>}
 
     <main className={`ob-main ${page === 'home' ? 'home-mode' : ''}`} id={page}>
-      {page === 'home' ? <>
+      {page === 'rada' ? <RadaPanel /> : page === 'home' ? <>
         <section
           className="ob-cinematic-home"
           onPointerMove={event => {
@@ -916,7 +974,7 @@ export default function ObsidianApp() {
 
         {visible.length ? <div className={`ob-item-grid ${searching ? 'search-active' : ''}`}>{visible.map(({ item, skin }) => {
           const itemKind = item.kind ?? 'skin'
-          const openItem = () => { setSelectedInstance(item.instanceId); setDialog('detail') }
+          const openItem = () => { setStorageReturnUnit(null); setSelectedInstance(item.instanceId); setDialog(isStorageUnit(skin) ? 'storage' : 'detail') }
           if (itemKind !== 'skin') {
             const cardType = itemKind === 'sticker' ? 'Sticker' : itemKind === 'charm' ? 'Charm' : itemKind === 'graffiti' ? 'Graffiti' : itemKind === 'music_kit' ? 'Music Kit' : itemKind === 'patch' ? 'Patch' : itemKind === 'collectible' ? 'Collectible' : 'Tool'
             // A tool, a graffiti and a music kit carry no float or seed, so the
@@ -960,7 +1018,35 @@ export default function ObsidianApp() {
 {getCategory(pendingSkin) !== 'Gloves' && getCategory(pendingSkin) !== 'Knives' && <div className="field-label">SOUVENIR <button type="button" className={`stattrak-toggle ${pendingSouvenir ? 'enabled' : ''}`} aria-pressed={pendingSouvenir} onClick={() => { setPendingSouvenir(v => !v); setPendingStatTrak(false) }}><span className="st-toggle-track"><i/></span></button></div>}
 <label className="field-wide">NAME TAG<input value={pendingName} onChange={e => setPendingName(e.target.value)} placeholder="Optional name tag..." maxLength={20}/></label></div><div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('add')}>Back to catalogue</button><button className="ob-button shimmer-button" onClick={() => { const min = pendingSkin.minFloat ?? 0, max = pendingSkin.maxFloat ?? 1, value = Number(pendingFloat); if (!Number.isFinite(value) || value < min || value > max) { setNotice(`Float must be between ${min.toFixed(5)} and ${max.toFixed(5)}`); return } addSkin(pendingSkin, 1, { float: value.toFixed(5), seed: pendingSeed, stattrak: getCategory(pendingSkin) !== 'Gloves' && pendingStatTrak, souvenir: pendingSouvenir, customName: pendingName.trim() }) }}>Add to inventory <span>＋</span></button></div></section>}
       {dialog === 'quantity' && pendingSkin && <section className="ob-dialog ob-quantity-dialog"><div className="dialog-head"><div><div className="ob-kicker">STACK QUANTITY</div><h2>Add <span>{pendingSkin.kind === 'charm' ? 'charm.' : pendingSkin.kind === 'graffiti' ? 'graffiti.' : pendingSkin.kind === 'music_kit' ? 'music kit.' : pendingSkin.kind === 'tool' ? 'tools.' : pendingSkin.kind === 'case' ? 'a case.' : pendingSkin.kind === 'key' ? 'keys.' : 'stickers.'}</span></h2><p>How many copies would you like to import?</p></div><button className="dialog-close" onClick={() => setDialog('add')}>×</button></div><div className="quantity-item-preview"><div className="catalogue-thumb">{pendingSkin.image && <img src={pendingSkin.image} alt=""/>}</div><div><strong>{pendingSkin.name}</strong><small><span style={{ color: rarityTextColor(pendingSkin) }}>{pendingSkin.rarity}</span> · {pendingSkin.kind}</small></div></div><div className="quantity-control"><button onClick={() => setPendingQuantity(n => Math.max(1,n-1))} aria-label="Decrease quantity">−</button><input type="number" min="1" max="999" value={pendingQuantity} onChange={e => setPendingQuantity(Math.max(1,Math.min(999,Number(e.target.value)||1)))}/><button onClick={() => setPendingQuantity(n => Math.min(999,n+1))} aria-label="Increase quantity">＋</button></div>{isStorageUnit(pendingSkin) && <div className="ob-fields"><label className="field-wide">NAME<input value={pendingName} onChange={e => setPendingName(e.target.value)} placeholder="Name the Storage Unit..." maxLength={40} /><small className="seed-hint">Name it here, as Lootline does, and CS2 offers "put in" straight away.</small></label></div>}{pendingSkin.kind === 'charm' && (pendingSkin.sealedStickerKit ?? 0) === 0 && <div className="ob-fields ob-charm-pattern"><label className="field-wide">CHARM PATTERN / SEED<input value={pendingCharmSeed} onChange={e => setPendingCharmSeed(String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)))} inputMode="numeric" maxLength={4} placeholder="0–1000" /><small className="seed-hint">Pick the pattern seed now; it is applied to the charm when you attach it.</small></label></div>}<div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('add')}>Back</button><button className="ob-button shimmer-button" onClick={() => addSkin(pendingSkin, pendingQuantity, { float: '', seed: pendingCharmSeed, stattrak: false, customName: pendingSkin.kind === 'tool' ? pendingName.trim() : '' })}>Add ×{pendingQuantity} to inventory</button></div></section>}
-      {dialog === 'detail' && selected && <section className="ob-dialog ob-detail-dialog"><div className="dialog-head"><div><h2>Item <span>details.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{selected.skin.image && <img src={selected.skin.image} alt="" />}</div><div><small>{selected.skin.weapon}</small><h3>{selected.skin.name}</h3><span className="detail-rarity-line"><b className={`detail-rarity rarity-${rarityClass(selected.skin.rarity)}`}>{selected.skin.rarity}</b><i>·</i>{getCategory(selected.skin)}</span></div></div><div className="ob-fields">{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && <><label>FLOAT VALUE<input value={selected.item.float} onChange={e => updateSelected({ float: e.target.value })} inputMode="decimal" /></label><label>PAINT SEED<input value={selected.item.seed} onChange={e => updateSelected({ seed: String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)) })} inputMode="numeric" maxLength={4} placeholder="0–1000" />{getCategory(selected.skin) === 'Knives' && selected.skin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is determined by the Case Hardened paint seed.</small>}</label></>}{(selected.item.kind ?? 'skin') === 'skin' && isAgent(selected.skin) && <label className="field-wide">AGENT MODEL PATH<input value={selected.item.modelPath ?? ''} onChange={e => updateSelected({ modelPath: e.target.value })} placeholder="models/agents/ctm_..." /><small className="seed-hint">A model already mounted in CS2; empty keeps the agent's own. It is left alone when the model does not load.</small></label>}{((selected.item.kind ?? 'skin') === 'skin' || isStorageUnit(selected.skin)) && <label className="field-wide">CUSTOM NAME<input value={selected.item.customName ?? ''} onChange={e => updateSelected({ customName: e.target.value })} placeholder={isStorageUnit(selected.skin) ? 'Label this storage unit...' : 'Name this item...'} /></label>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && <button type="button" className={`stattrak-toggle ${selected.item.stattrak ? 'enabled' : ''}`} aria-pressed={selected.item.stattrak} onClick={() => updateSelected({ stattrak: !selected.item.stattrak, souvenir: false })}><span className="st-toggle-label">ST</span><span className="st-toggle-track"><i /></span></button>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && getCategory(selected.skin) !== 'Knives' && <button type="button" className={`stattrak-toggle ${selected.item.souvenir ? 'enabled' : ''}`} aria-pressed={!!selected.item.souvenir} onClick={() => updateSelected({ souvenir: !selected.item.souvenir, stattrak: false })}><span className="st-toggle-label">SV</span><span className="st-toggle-track"><i /></span></button>}</div>{selected.item.attachments && (selected.item.attachments.stickers.length > 0 || selected.item.attachments.charm) && <div className="attach-panel"><div className="attach-preview-row">{[...selected.item.attachments.stickers].sort((a, b) => a.slot - b.slot).map(sticker => { const name = labelForKit('sticker', sticker.kitId); const image = imageForKit('sticker', sticker.kitId); return <div className="attach-preview-item" key={sticker.slot} title={`Slot ${sticker.slot + 1}: ${name} · wear ${sticker.wear.toFixed(3)} · rotation ${sticker.rotation.toFixed(1)}° · offset ${sticker.offsetX.toFixed(2)}, ${sticker.offsetY.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>ST</span>}</div><small>{name}</small></div>})}{selected.item.attachments.charm && (() => { const charm = selected.item.attachments.charm; const name = labelForKit('charm', charm.kitId); const image = imageForKit('charm', charm.kitId); return <div className="attach-preview-item attach-preview-charm" title={`Charm: ${name} · seed ${charm.seed} · position ${charm.x.toFixed(2)}, ${charm.y.toFixed(2)}, ${charm.z.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>CH</span>}</div><small>{name}</small></div>})()}</div></div>}{(selected.item.kind ?? 'skin') !== 'skin' && <div className="imported-item-note">Imported quantity: <strong>×{selected.item.quantity ?? 1}</strong> · Attach it from a weapon’s detail panel.</div>}<div className="dialog-actions">{statTrakTool && (selected.item.kind ?? 'skin') === 'skin' && selected.item.stattrak && !selected.item.souvenir && <button className="ob-button secondary" onClick={() => setDialog('swap')}>Swap StatTrak</button>}<button className="ob-button shimmer-button remove-item-button" onClick={removeSelected}>Remove item</button><button className="ob-button shimmer-button" onClick={() => setDialog(null)}>Done</button></div></section>}
+      {dialog === 'storage' && storageUnit && <section className="ob-dialog ob-detail-dialog ob-storage-dialog">
+        <div className="dialog-head">
+          <div><div className="ob-kicker">STORAGE UNIT</div><h2>{storageUnit.item.customName.trim() || 'Storage Unit'}<span>.</span></h2><p>{storageEntries.length.toLocaleString()} stored · {Math.max(0, STORAGE_UNIT_CAPACITY - storageEntries.length).toLocaleString()} slots free · put in and take out in CS2</p></div>
+          <button className="dialog-close" onClick={() => setDialog(null)}>×</button>
+        </div>
+        <div className="detail-preview">
+          <div className="detail-preview-art">{storageUnit.skin.image && <img src={storageUnit.skin.image} alt="" />}</div>
+          <div><small>{storageUnit.skin.weapon}</small><h3>{storageUnit.skin.name}</h3><span className="detail-rarity-line"><b className="detail-rarity">{storageEntries.length.toLocaleString()} ITEM{storageEntries.length === 1 ? '' : 'S'}</b><i>·</i>Storage Unit</span></div>
+        </div>
+        {storageLoading
+          ? <div className="catalogue-state">Reading the unit’s contents…</div>
+          : storageEntries.length
+            ? <div className="ob-add-skin-grid">{storageEntries.map((entry, index) => (
+                <AddtoInvSkinCard
+                  key={`${entry.item.instanceId}-${index}`}
+                  itemName={entry.skin.weapon ? `${entry.skin.weapon} | ${entry.skin.name}` : entry.skin.name}
+                  itemType={cardTypeLabel(entry.item, entry.skin)}
+                  rarity={entry.skin.rarity}
+                  imageUrl={entry.skin.image ?? ''}
+                  onClick={() => { setStorageReturnUnit(storageUnit.item.instanceId); setSelectedInstance(entry.item.instanceId); setDialog('detail') }}
+                />
+              ))}</div>
+            : <div className="ob-storage-empty">Nothing inside this unit yet.<span>Put items in from CS2’s Storage Unit screen and they show up here.</span></div>}
+        <div className="dialog-actions">
+          <button className="ob-button secondary" onClick={() => { setStorageReturnUnit(storageUnit.item.instanceId); setDialog('detail') }}>Item details</button>
+          <button className="ob-button shimmer-button" onClick={() => setDialog(null)}>Done</button>
+        </div>
+      </section>}
+      {dialog === 'detail' && selected && <section className="ob-dialog ob-detail-dialog"><div className="dialog-head"><div><h2>Item <span>details.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{selected.skin.image && <img src={selected.skin.image} alt="" />}</div><div><small>{selected.skin.weapon}</small><h3>{selected.skin.name}</h3><span className="detail-rarity-line"><b className={`detail-rarity rarity-${rarityClass(selected.skin.rarity)}`}>{selected.skin.rarity}</b><i>·</i>{getCategory(selected.skin)}</span></div></div><div className="ob-fields">{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && <><label>FLOAT VALUE<input value={selected.item.float} onChange={e => updateSelected({ float: e.target.value })} inputMode="decimal" /></label><label>PAINT SEED<input value={selected.item.seed} onChange={e => updateSelected({ seed: String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)) })} inputMode="numeric" maxLength={4} placeholder="0–1000" />{getCategory(selected.skin) === 'Knives' && selected.skin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is determined by the Case Hardened paint seed.</small>}</label></>}{(selected.item.kind ?? 'skin') === 'skin' && isAgent(selected.skin) && <label className="field-wide">AGENT MODEL PATH<input value={selected.item.modelPath ?? ''} onChange={e => updateSelected({ modelPath: e.target.value })} placeholder="models/agents/ctm_..." /><small className="seed-hint">A model already mounted in CS2; empty keeps the agent's own. It is left alone when the model does not load.</small></label>}{((selected.item.kind ?? 'skin') === 'skin' || isStorageUnit(selected.skin)) && <label className="field-wide">CUSTOM NAME<input value={selected.item.customName ?? ''} onChange={e => updateSelected({ customName: e.target.value })} placeholder={isStorageUnit(selected.skin) ? 'Label this storage unit...' : 'Name this item...'} /></label>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && <button type="button" className={`stattrak-toggle ${selected.item.stattrak ? 'enabled' : ''}`} aria-pressed={selected.item.stattrak} onClick={() => updateSelected({ stattrak: !selected.item.stattrak, souvenir: false })}><span className="st-toggle-label">ST</span><span className="st-toggle-track"><i /></span></button>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && getCategory(selected.skin) !== 'Knives' && <button type="button" className={`stattrak-toggle ${selected.item.souvenir ? 'enabled' : ''}`} aria-pressed={!!selected.item.souvenir} onClick={() => updateSelected({ souvenir: !selected.item.souvenir, stattrak: false })}><span className="st-toggle-label">SV</span><span className="st-toggle-track"><i /></span></button>}</div>{selected.item.attachments && (selected.item.attachments.stickers.length > 0 || selected.item.attachments.charm) && <div className="attach-panel"><div className="attach-preview-row">{[...selected.item.attachments.stickers].sort((a, b) => a.slot - b.slot).map(sticker => { const name = labelForKit('sticker', sticker.kitId); const image = imageForKit('sticker', sticker.kitId); return <div className="attach-preview-item" key={sticker.slot} title={`Slot ${sticker.slot + 1}: ${name} · wear ${sticker.wear.toFixed(3)} · rotation ${sticker.rotation.toFixed(1)}° · offset ${sticker.offsetX.toFixed(2)}, ${sticker.offsetY.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>ST</span>}</div><small>{name}</small></div>})}{selected.item.attachments.charm && (() => { const charm = selected.item.attachments.charm; const name = labelForKit('charm', charm.kitId); const image = imageForKit('charm', charm.kitId); return <div className="attach-preview-item attach-preview-charm" title={`Charm: ${name} · seed ${charm.seed} · position ${charm.x.toFixed(2)}, ${charm.y.toFixed(2)}, ${charm.z.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>CH</span>}</div><small>{name}</small></div>})()}</div></div>}{(selected.item.kind ?? 'skin') !== 'skin' && <div className="imported-item-note">Imported quantity: <strong>×{selected.item.quantity ?? 1}</strong> · Attach it from a weapon’s detail panel.</div>}<div className="dialog-actions">{storageReturnUnit && <button className="ob-button secondary" onClick={() => { setSelectedInstance(storageReturnUnit); setDialog('storage') }}>← Back to unit</button>}{isStorageUnit(selected.skin) && <button className="ob-button secondary" onClick={() => setDialog('storage')}>Contents</button>}{statTrakTool && (selected.item.kind ?? 'skin') === 'skin' && selected.item.stattrak && !selected.item.souvenir && <button className="ob-button secondary" onClick={() => setDialog('swap')}>Swap StatTrak</button>}<button className="ob-button shimmer-button remove-item-button" onClick={removeSelected}>Remove item</button><button className="ob-button shimmer-button" onClick={() => setDialog(null)}>Done</button></div></section>}
       {dialog === 'swap' && selected && <section className="ob-dialog ob-swap-dialog"><div className="dialog-head"><div><div className="ob-kicker">STATTRAK SWAP</div><h2>Swap <span>counts.</span></h2><p>Pick the item that trades its kill count with {selected.skin.name}. One StatTrak Swap Tool is used up.</p></div><button className="dialog-close" onClick={() => setDialog('detail')}>×</button></div>{(() => { const targets = items.filter(item => (item.kind ?? 'skin') === 'skin' && item.stattrak && item.instanceId !== selected.item.instanceId); if (targets.length === 0) return <p className="seed-hint">No other StatTrak item is in this profile.</p>; return <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: '10px', maxHeight: '44vh', overflowY: 'auto', marginTop: '14px' }}>{targets.map(item => { const skin = catalogueById.get(catalogueDefinitionId('skin', item.definitionId)); if (!skin) return null; return <button key={item.instanceId} style={{ background: 'none', border: '1px solid #2a2a30', borderRadius: '10px', padding: '8px', cursor: 'pointer', color: 'inherit', textAlign: 'center' }} onClick={() => swapStatTrak(item.instanceId)}><div className="catalogue-thumb">{skin.image && <img src={skin.image} alt="" loading="lazy" />}</div><small>{skin.weapon} | {skin.name}</small><small className="seed-hint">{Number(item.stattrakKills ?? 0)} kills</small></button> })}</div> })()}<div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('detail')}>Back</button></div></section>}
       {dialog === 'profiles' && <section className="ob-dialog ob-profiles-dialog"><div className="dialog-head"><div><h2>Manage <span>profiles.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="profile-list">{profiles.map(p => <div className={p.id === activeId ? 'profile-row current' : 'profile-row'} key={p.id}>{editingProfileId === p.id ? <div className="profile-rename"><input autoFocus value={editingProfileName} aria-label={`Rename ${p.name}`} onChange={e => setEditingProfileName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') saveProfileRename(p.id); if (e.key === 'Escape') setEditingProfileId(null) }} /><button className="profile-action-save" onClick={() => saveProfileRename(p.id)} disabled={!editingProfileName.trim()}>Save</button><button className="profile-action-cancel" onClick={() => setEditingProfileId(null)}>Cancel</button></div> : <><button className="profile-load" onClick={() => switchProfile(p.id)}><span className="profile-radio">{p.id === activeId && <i />}</span><span><strong>{p.name}</strong><small>{p.items.reduce((sum,item) => sum + (item.quantity ?? 1), 0)} items · Updated {new Date(p.updatedAt).toLocaleString()}</small></span></button><button className="profile-rename-trigger" title={`Rename ${p.name}`} aria-label={`Rename ${p.name}`} onClick={() => beginRenameProfile(p)}>✎</button><button className="profile-delete" title="Delete profile" onClick={() => deleteProfile(p.id)} disabled={profiles.length < 2}>×</button></>}</div>)}</div><div className="new-profile"><label>NEW PROFILE<input value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="e.g. Tournament setup" onKeyDown={e => { if (e.key === 'Enter') saveProfile() }} /></label><button className="ob-button shimmer-button" onClick={saveProfile} disabled={!profileName.trim()}>Create profile <span>＋</span></button></div></section>}
       {dialog === 'diagnostics' && diagnostics && <section className="ob-dialog ob-diagnostics-dialog"><div className="dialog-head"><div><div className="ob-kicker">SYSTEM HEALTH</div><h2>Diagnostics<span>.</span></h2><p>Runtime condition from the DLL status record, the Bridge, and the loader.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className={`diagnostic-summary ${conditionTone(diagnostics.condition)}`}><span className={`diagnostic-state ${conditionTone(diagnostics.condition)}`} /><strong>{diagnostics.condition}</strong><small>protocol {diagnostics.protocol} · {new Date(diagnostics.generatedAt).toLocaleTimeString()}</small><button className="ob-button secondary diagnostic-refresh" onClick={refreshDiagnostics} disabled={diagnosticsLoading}>{diagnosticsLoading ? 'Refreshing…' : 'Refresh'}</button><button className="ob-button secondary diagnostic-refresh" onClick={async () => { try { await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)); setDiagnosticsCopied(true); window.setTimeout(() => setDiagnosticsCopied(false), 2000) } catch { setDiagnosticsCopied(false) } }}>{diagnosticsCopied ? 'Copied' : 'Copy report'}</button></div><div className="diagnostic-list">{diagnostics.sources.map(source => <div key={source.id}><span className={`diagnostic-state ${conditionTone(source.condition)}`} /><span><strong>{source.label}</strong><small>{source.message}</small><small className="diagnostic-action">{source.action}</small></span><b>{source.code}</b></div>)}</div>{diagnostics.armory && <ArmoryStatePanel armory={diagnostics.armory} />}<div className="dialog-foot">Live diagnostics from the Bridge on 127.0.0.1:3210 · codes match failure-taxonomy.md</div></section>}

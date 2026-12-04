@@ -4,6 +4,7 @@ import './ExtraFeaCard.css'
 export interface ExtraFeaturesState {
   autoAcceptMatch: boolean
   fpsCounter: boolean
+  online: boolean
 }
 
 interface ExtraFeaCardProps {
@@ -16,6 +17,7 @@ export const ExtraFeaCard: React.FC<ExtraFeaCardProps> = ({ initial, onToggleCha
   const [features, setFeatures] = useState<ExtraFeaturesState>(() => initial ?? {
     autoAcceptMatch: false,
     fpsCounter: false,
+    online: true,
   })
 
   const handleToggle = (key: keyof ExtraFeaturesState) => {
@@ -32,7 +34,7 @@ export const ExtraFeaCard: React.FC<ExtraFeaCardProps> = ({ initial, onToggleCha
     <div className="extra-fea-card">
       <div
         className={`ambient-glow ${
-          features.autoAcceptMatch || features.fpsCounter ? 'active' : ''
+          features.autoAcceptMatch || features.fpsCounter || features.online ? 'active' : ''
         }`}
       />
 
@@ -79,6 +81,28 @@ export const ExtraFeaCard: React.FC<ExtraFeaCardProps> = ({ initial, onToggleCha
             onClick={(e) => {
               e.stopPropagation()
               handleToggle('fpsCounter')
+            }}
+          >
+            <span className="toggle-thumb" />
+          </button>
+        </div>
+
+        <div
+          className="extra-fea-item"
+          onClick={() => handleToggle('online')}
+        >
+          <div className="extra-fea-info">
+            <span className="extra-fea-title">Online</span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={features.online}
+            aria-label="Online - other n1ssan players see your skins"
+            className={`toggle-switch ${features.online ? 'on' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation()
+              handleToggle('online')
             }}
           >
             <span className="toggle-thumb" />
