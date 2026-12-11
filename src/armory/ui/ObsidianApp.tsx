@@ -68,6 +68,42 @@ const cardTypeLabel = (item: InventoryItem, skin: Skin) => {
   return kind === 'sticker' ? 'Sticker' : kind === 'charm' ? 'Charm' : kind === 'graffiti' ? 'Graffiti' : kind === 'music_kit' ? 'Music Kit' : kind === 'patch' ? 'Patch' : kind === 'collectible' ? 'Collectible' : kind === 'case' ? 'Case' : kind === 'key' ? 'Key' : 'Tool'
 }
 
+type ArmoryLinkState = {
+  state: 'connecting' | 'connected' | 'disconnected'
+  reason: string
+}
+
+const ARMORY_LINK_POLL_MS = 5000
+
+// The header badge reflects what the game and the DLL actually report:
+//   connected    - CS2 is running, the DLL is heartbeating, and its (fresh)
+//                  armory document has slots painting Armory items
+//   connecting   - CS2 is up but the skins are not loaded (yet)
+//   disconnected - no live runtime: CS2 crashed or closed, or the DLL failed
+function classifyArmoryLink(document: DiagnosticsDocument | null): ArmoryLinkState {
+  if (!document) return { state: 'connecting', reason: 'Bridge unreachable; retrying' }
+
+  const dll = document.sources.find(source => source.id === 'dll')
+  if (dll?.condition === 'STALE')
+    return { state: 'disconnected', reason: 'CS2 stopped reporting - crashed or closed' }
+  if (dll?.condition === 'FAILED')
+    return { state: 'disconnected', reason: 'The native runtime is not running' }
+
+  const armory = document.armory
+  if (!armory || armory.slots.length === 0)
+    return { state: 'connecting', reason: 'CS2 is up; waiting for slot state' }
+
+  const generatedMs = Date.parse(armory.generatedAt)
+  if (!Number.isFinite(generatedMs) || Date.now() - generatedMs > ARMORY_LINK_POLL_MS * 6)
+    return { state: 'connecting', reason: 'CS2 is up; waiting for slot state' }
+
+  const painted = armory.slots.filter(
+    slot => slot.state === 'native' || slot.state === 'saved-slot').length
+  if (painted === 0)
+    return { state: 'connecting', reason: 'No Armory item mounted in any slot yet' }
+  return { state: 'connected', reason: `${painted} slot(s) painting Armory items` }
+}
+
 export default function ObsidianApp() {
   useEffect(() => {
     document.title = 'Armory - n1ssan'
@@ -102,7 +138,9 @@ export default function ObsidianApp() {
   const [booting, setBooting] = useState(true)
   const [armoryError, setArmoryError] = useState('')
   const [armorySaveError, setArmorySaveError] = useState<{ message: string; conflict: boolean } | null>(null)
-  const [armoryStatus, setArmoryStatus] = useState<'connecting' | 'connected'>('connecting')
+  // The header badge tracks what the game and the DLL actually report, not
+  // whether the startup fetch happened to succeed once (see classifyArmoryLink).
+  const [armoryLink, setArmoryLink] = useState<ArmoryLinkState>({ state: 'connecting', reason: 'Waiting for the Bridge' })
   const [armoryApplying, setArmoryApplying] = useState(false)
   const revisionRef = useRef(0)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -198,6 +236,22 @@ export default function ObsidianApp() {
       .then(document => setDiagnostics(document))
       .finally(() => setDiagnosticsLoading(false))
   }
+
+  // The badge polls the Bridge's diagnostics (DLL heartbeat + armory slot
+  // document) so a crash or a slow load is visible without opening the panel.
+  useEffect(() => {
+    let cancelled = false
+    const tick = () => {
+      fetchDiagnostics()
+        .then(document => { if (!cancelled) setArmoryLink(classifyArmoryLink(document)) })
+        .catch(() => {
+          if (!cancelled) setArmoryLink({ state: 'connecting', reason: 'Bridge unreachable; retrying' })
+        })
+    }
+    tick()
+    const timer = window.setInterval(tick, ARMORY_LINK_POLL_MS)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [])
 
   const allCatalogue = useMemo(() => [...skinCatalogue, ...legacyKnifeCatalogue, ...specialItems, ...slabItems, ...toolsCatalogue, ...containerCatalogueRows()], [specialItems, slabItems])
   // ByMykel entries are keyed by weapon + pattern, which is how the flat skin
@@ -796,7 +850,6 @@ export default function ObsidianApp() {
 
         if (cancelled) return
         applyArmoryDocument(document)
-        setArmoryStatus('connected')
         setBooting(false)
       } catch (error) {
         if (cancelled) return
@@ -960,7 +1013,7 @@ export default function ObsidianApp() {
       <div className="ob-breadcrumb"><span>WORKSPACE</span><b>/</b><strong>INVENTORY</strong></div>
       <section className="ob-heading">
         <div><h1>Your Armory<span>.</span></h1></div>
-        <div className="ob-heading-actions"><div className={`armory-connection-status ${armoryStatus === 'connected' && !armorySaveError ? 'is-connected' : armorySaveError ? 'has-error' : 'is-connecting'}`}><span className="armory-status-dot" />{armoryStatus === 'connected' && !armorySaveError ? 'CONNECTED' : armorySaveError ? 'SAVE BLOCKED' : 'CONNECTING'}</div><div className="profile-select-label"><span>SELECTED INVENTORY PROFILE</span><ObsidianDropdown ariaLabel="Selected inventory profile" className="profile-dropdown" value={activeId} options={profiles.map(p => ({ value: p.id, label: p.name }))} onChange={switchProfile} /></div><button className="ob-button shimmer-button" onClick={() => setDialog('profiles')}>Manage profiles <span>↗</span></button><button className="ob-button secondary" onClick={undoArmoryChange} disabled={armoryApplying || !!armorySaveError} title="Restore the inventory to before the last change">Undo last change</button><button className="ob-button shimmer-button" onClick={applyArmory} disabled={armoryApplying || !!armorySaveError || totalUnits === 0}>{armoryApplying ? 'Applying…' : 'Apply to CS2'} <span>↗</span></button></div>
+        <div className="ob-heading-actions"><div className={`armory-connection-status ${armoryLink.state === 'connected' && !armorySaveError ? 'is-connected' : armorySaveError ? 'has-error' : armoryLink.state === 'disconnected' ? 'is-disconnected' : 'is-connecting'}`} title={armorySaveError?.message ?? armoryLink.reason}><span className="armory-status-dot" />{armoryLink.state === 'connected' && !armorySaveError ? 'CONNECTED' : armorySaveError ? 'SAVE BLOCKED' : armoryLink.state === 'disconnected' ? 'DISCONNECTED' : 'CONNECTING'}</div><div className="profile-select-label"><span>SELECTED INVENTORY PROFILE</span><ObsidianDropdown ariaLabel="Selected inventory profile" className="profile-dropdown" value={activeId} options={profiles.map(p => ({ value: p.id, label: p.name }))} onChange={switchProfile} /></div><button className="ob-button shimmer-button" onClick={() => setDialog('profiles')}>Manage profiles <span>↗</span></button><button className="ob-button secondary" onClick={undoArmoryChange} disabled={armoryApplying || !!armorySaveError} title="Restore the inventory to before the last change">Undo last change</button><button className="ob-button shimmer-button" onClick={applyArmory} disabled={armoryApplying || !!armorySaveError || totalUnits === 0}>{armoryApplying ? 'Applying…' : 'Apply to CS2'} <span>↗</span></button></div>
       </section>
 
       <section className="ob-overview">

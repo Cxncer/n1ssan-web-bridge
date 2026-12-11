@@ -16,12 +16,6 @@
         background: #05020a;
       }
 
-      @property --n1-run-angle {
-        syntax: '<angle>';
-        inherits: false;
-        initial-value: 0deg;
-      }
-
       #n1-splash {
         position: fixed;
         inset: 0;
@@ -46,35 +40,35 @@
         box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 18px 38px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
       }
 
-      .n1-splash-pill::before {
-        content: '';
+      /* The same liquid fill the app and the game draw: clipped to the capsule,
+         green at the surface and deep purple at its foot. No light runs around
+         the rim any more. */
+      .n1-splash-fill {
         position: absolute;
-        inset: -1.5px;
-        padding: 1.5px;
+        inset: 1px;
         border-radius: 999px;
-        background: conic-gradient(
-          from var(--n1-run-angle),
-          rgba(139, 92, 246, 0) 0turn,
-          rgba(139, 92, 246, 0) 0.5turn,
-          rgba(139, 92, 246, 0.5) 0.68turn,
-          #a855f7 0.77turn,
-          #efe6ff 0.81turn,
-          #ffffff 0.825turn,
-          #efe6ff 0.84turn,
-          #a855f7 0.88turn,
-          rgba(139, 92, 246, 0) 0.995turn
-        );
-        -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-        -webkit-mask-composite: xor;
-        mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-        mask-composite: exclude;
-        filter: drop-shadow(0 0 6px rgba(168, 85, 247, 0.75));
-        animation: n1-run 2.6s linear infinite;
+        overflow: hidden;
       }
 
-      @keyframes n1-run {
+      .n1-splash-liquid {
+        position: absolute;
+        inset: auto 0 0 0;
+        height: 0;
+        background: linear-gradient(135deg, rgba(20, 228, 100, 0.95) 0%, rgba(44, 14, 114, 0.9) 100%);
+        box-shadow: inset 0 1px 3px rgba(255, 255, 255, 0.45);
+        animation: n1-splash-fill 5s linear forwards;
+      }
+
+      .n1-splash-text {
+        position: relative;
+      }
+
+      @keyframes n1-splash-fill {
+        from {
+          height: 0;
+        }
         to {
-          --n1-run-angle: 360deg;
+          height: 100%;
         }
       }
 
@@ -90,7 +84,10 @@
   <body>
     <div id="root"></div>
     <div id="n1-splash" role="status" aria-live="polite" aria-label="Loading">
-      <div class="n1-splash-pill">Loading...</div>
+      <div class="n1-splash-pill">
+        <span class="n1-splash-fill" aria-hidden="true"><span class="n1-splash-liquid"></span></span>
+        <span class="n1-splash-text">Loading...</span>
+      </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

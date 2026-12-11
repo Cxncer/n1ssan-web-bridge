@@ -1,16 +1,12 @@
 /* n1ssan-web-bridge / src/shared/components/LoadingPill.css
    The workspace's loading state: the game's capsule, centred on a dimmed
-   backdrop. Black body, white label, one band of purple light running the rim.
+   backdrop. Dark body, white label, and the same liquid fill the in-game pill
+   draws - green at the surface, deep purple at its foot - rising from the bottom
+   of the capsule.
 
-   The light is a conic gradient whose angle is animated. `@property` is what
-   makes that angle interpolate; where it is unsupported the conic gradient is
-   still drawn, it just stands still, and the pill stays fully readable. */
-
-@property --n1-run-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
+   No light runs around the rim any more. That conic band repainted the whole
+   capsule every frame and read as stutter, and the in-game pill it has to match
+   dropped its own: progress is what the pill shows now. */
 
 .n1-loading-overlay {
   position: fixed;
@@ -43,37 +39,31 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-/* The rim: a thin band of the pill's border box, with the inside masked out so
-   only the ring is painted. Most of the ring is empty; the light is one short
-   white-hot band with purple tails. */
-.n1-loading-pill::before {
-  content: '';
+/* The fill is clipped to the capsule's inside, so the liquid keeps the rounded
+   ends while its own top edge stays straight - what makes it read as a level
+   rather than as a second, smaller pill. */
+.n1-loading-fill {
   position: absolute;
-  inset: -1.5px;
-  padding: 1.5px;
+  inset: 1px;
   border-radius: 999px;
-  background: conic-gradient(
-    from var(--n1-run-angle),
-    rgba(139, 92, 246, 0) 0turn,
-    rgba(139, 92, 246, 0) 0.5turn,
-    rgba(139, 92, 246, 0.5) 0.68turn,
-    #a855f7 0.77turn,
-    #efe6ff 0.81turn,
-    #ffffff 0.825turn,
-    #efe6ff 0.84turn,
-    #a855f7 0.88turn,
-    rgba(139, 92, 246, 0) 0.995turn
-  );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  filter: drop-shadow(0 0 6px rgba(168, 85, 247, 0.75));
-  animation: n1-loading-run 2.6s linear infinite;
+  overflow: hidden;
   pointer-events: none;
 }
 
-/* The glow the running light throws, breathing slightly behind the pill. */
+/* The gradient the game draws, with the inset highlight along its surface. The
+   sweep is the pill's own five seconds; the game's pill reports the real items
+   applied instead, because only it can know them. */
+.n1-loading-liquid {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 0;
+  background: linear-gradient(135deg, rgba(20, 228, 100, 0.95) 0%, rgba(44, 14, 114, 0.9) 100%);
+  box-shadow: inset 0 1px 3px rgba(255, 255, 255, 0.45);
+  animation: n1-loading-fill 5s linear forwards;
+}
+
+/* A still purple glow behind the capsule, so it lifts off the dim backdrop
+   without anything moving in the corner of the eye. */
 .n1-loading-pill::after {
   content: '';
   position: absolute;
@@ -82,29 +72,23 @@
   border-radius: 999px;
   background: radial-gradient(58% 120% at 50% 50%, rgba(139, 92, 246, 0.22), rgba(139, 92, 246, 0) 72%);
   filter: blur(12px);
-  animation: n1-loading-breathe 2.6s ease-in-out infinite;
   pointer-events: none;
 }
 
 .n1-loading-text {
+  position: relative;
+  z-index: 1;
   font: 600 14px/1 'Barlow', sans-serif;
   letter-spacing: 0.01em;
   text-shadow: 0 1px 12px rgba(0, 0, 0, 0.6);
 }
 
-@keyframes n1-loading-run {
+@keyframes n1-loading-fill {
+  from {
+    height: 0;
+  }
   to {
-    --n1-run-angle: 360deg;
-  }
-}
-
-@keyframes n1-loading-breathe {
-  0%,
-  100% {
-    opacity: 0.5;
-  }
-  50% {
-    opacity: 0.9;
+    height: 100%;
   }
 }
 
@@ -118,8 +102,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .n1-loading-pill::before,
-  .n1-loading-pill::after {
+  /* No rising liquid: the capsule stays the empty dark one. */
+  .n1-loading-liquid {
     animation: none;
   }
 }
