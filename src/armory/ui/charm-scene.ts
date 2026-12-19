@@ -13,9 +13,9 @@ declare global {
 }
 
 const ASSET_SCRIPTS = [
-  '/vendor/three.min.js',
-  '/vendor/fflate.js',
-  '/vendor/FBXLoader.js',
+  '/assets/vendor/three.min.js',
+  '/assets/vendor/fflate.js',
+  '/assets/vendor/FBXLoader.js',
   '/assets/gun-data.js',
   '/assets/keychain-data.js',
   '/assets/keychain-textures.js',
