@@ -11,8 +11,6 @@ import { catalogueDefinitionId, toCatalogueDefinition } from '../catalogue-ident
 import '../../shared/obsidian.css'
 import rickshawImage from '../../../assets/images/Rickshaw-clay.jpg'
 import n1ssanLogo from '../../../assets/icons/n1ssan-icon-white.png'
-import LineSidebar from '../../shared/components/LineSidebar'
-import { ShimmerButton } from '../../shared/components/ShimmerButton'
 import { BackToTop } from '../../shared/components/BackToTop'
 // Rada is the administrator-only observation section: Home → Armory → Rada, with
 // Diagnostics nested inside it. Rendered only for the 'rada' page; its data comes
@@ -21,19 +19,16 @@ import { BackToTop } from '../../shared/components/BackToTop'
 import RadaPanel from './RadaPanel'
 import { AppVersion } from '../../shared/components/AppVersion'
 import { LoadingPill } from '../../shared/components/LoadingPill'
-import { SearchSuggestions, readRecentSearches, rememberSearch } from '../../shared/components/SearchSuggestions'
+import { rememberSearch } from '../../shared/components/SearchSuggestions'
 import { fetchDiagnostics, conditionTone, type DiagnosticsDocument } from '../../shared/diagnostics'
 import { ArmoryStatePanel } from './components/ArmoryStatePanel'
 import { fetchFeatures, saveFeatures, DEFAULT_FEATURES, type FeatureFlags } from '../../shared/features'
 import { markArmoryInitiated } from '../../shared/initiate'
-import { CS2SkinCard } from './components/CS2SkinCard'
 import { ExtraFeaCard } from './components/ExtraFeaCard'
-import { CS2AttachmentCard } from './components/CS2AttachmentCard'
-import { OverviewCard } from './components/OverviewCard'
-import { ProfileCard } from './components/ProfileCard'
-import ObsidianDropdown from '../../shared/components/ObsidianDropdown'
 import AddToInventoryDialog from './components/AddToInventoryDialog'
 import AddtoInvSkinCard from './components/AddtoInvSkinCard'
+import { DreamScene } from './components/DreamScene'
+import { ProfileCard } from './components/ProfileCard'
 import { containerCatalogueRows } from '../containers'
 import {
   getCategory,
@@ -151,7 +146,6 @@ export default function ObsidianApp() {
   const [sort, setSort] = useState('Recently Added')
   const [dialog, setDialog] = useState<'add' | 'detail' | 'storage' | 'profiles' | 'diagnostics' | 'customize' | 'quantity' | 'swap' | null>(null)
   const [page, setPage] = useState<'home' | 'inventory' | 'rada'>('home')
-  const [activeNavIndex, setActiveNavIndex] = useState(0)
   const [pendingSkin, setPendingSkin] = useState<Skin | null>(null)
   const [pendingQuantity, setPendingQuantity] = useState(1)
   // A charm's pattern is picked here, before it enters the inventory.
@@ -194,7 +188,6 @@ export default function ObsidianApp() {
   const [baseWeaponsLoading, setBaseWeaponsLoading] = useState(true)
   const [specialLoading, setSpecialLoading] = useState(false)
   const [rickshawPreview, setRickshawPreview] = useState('')
-  const [recentInventorySearches, setRecentInventorySearches] = useState(() => readRecentSearches('inventory'))
   const [specialError, setSpecialError] = useState('')
   const [diagnostics, setDiagnostics] = useState<DiagnosticsDocument | null>(null)
   // Extra feature toggles: the Bridge owns them, the native runtime reads them.
@@ -339,7 +332,6 @@ export default function ObsidianApp() {
     }
     return entries
   }, [storageUnit, storageContents, byInstance])
-  const searching = search.trim().length > 0
   const counts = ['Rifles','Pistols','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits','Patches','Collectibles','Cases','Keys','Tools'].map(label => ({ label, count: owned.filter(x => getCategory(x.skin) === label).reduce((n,x) => n + (x.item.quantity ?? 1), 0) }))
   const totalUnits = items.reduce((n,item) => n + (item.quantity ?? 1), 0)
   const applyArmoryDocument = (document: Parameters<typeof fromArmoryDocument>[0]) => {
@@ -910,141 +902,238 @@ export default function ObsidianApp() {
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
   }, [])
 
-  const inventorySuggestionValues = useMemo(
-    () => owned.map(entry => `${entry.skin.weapon} | ${entry.skin.name}`),
-    [owned],
-  )
-
   if (booting) return <div className="ob-boot-screen"><AppVersion /><LoadingPill /></div>
   if (armoryError) return <div className="ob-boot-screen ob-boot-error"><AppVersion /><span className="ob-mark">n.</span><strong>ARMORY CONNECTION INTERRUPTED</strong><small>{armoryError}</small><button className="ob-button shimmer-button" onClick={() => window.location.reload()}>Retry connection</button></div>
 
-  return <div className="obsidian-shell obsidian-shell-redesign">
+  return <div className="obsidian-shell obsidian-shell-redesign dream-shell">
     <AppVersion />
-    <aside className="ob-line-sidebar" aria-label="Main navigation">
-      <a className="ob-line-brand" href="#home" onClick={event => { event.preventDefault(); setPage('home'); setActiveNavIndex(0) }} aria-label="n1ssan Home">
-        <img src={n1ssanLogo} alt="n1ssan" />
-      </a>
-      <LineSidebar
-        key={activeNavIndex}
-        className="ob-line-nav"
-        items={['Home', 'Armory', 'Rada']}
-        accentColor="#a855f7"
-        textColor="#a1a1aa"
-        markerColor="#3f3f46"
-        showIndex
-        showMarker
-        proximityRadius={100}
-        maxShift={30}
-        falloff="smooth"
-        markerLength={60}
-        markerGap={0}
-        tickScale={0.5}
-        scaleTick
-        itemGap={20}
-        fontSize={1.1}
-        smoothing={100}
-        defaultActive={activeNavIndex}
-        onItemClick={index => {
-          setActiveNavIndex(index)
-          if (index === 0) setPage('home')
-          if (index === 1) setPage('inventory')
-          // Rada is administrator-only, and the page itself proves that: it
-          // renders whatever the Bridge's /radar routes return, which is a login
-          // prompt until an authenticated session exists. Diagnostics now nests
-          // inside Rada per the tournament navigation, so the Armory's own health
-          // panel keeps a control on this page rather than losing its entry.
-          if (index === 2) setPage('rada')
-        }}
-      />
-      {page === 'inventory' && features && <div className="ob-extra-features">
-        <ExtraFeaCard initial={features} onToggleChange={changeFeatures} />
-      </div>}
-      <div className="ob-line-sidebar-profile"><ProfileCard name="Cxncer" badge="Hobbyist" bio="KDMH" githubUrl="https://github.com/Cxncer" /></div>
-    </aside>
 
-    {armorySaveError && <div className="ob-armory-save-error" role="alert">
-      <div><strong>{armorySaveError.conflict ? 'ARMORY REVISION CONFLICT' : 'ARMORY SAVE INTERRUPTED'}</strong><span>{armorySaveError.message}</span></div>
+    <header className="topbar">
+      <a
+        className="brand"
+        href="#home"
+        onClick={event => { event.preventDefault(); setPage('home') }}
+        aria-label="n1ssan home"
+      >
+        <span className="brand-mark"><img src={n1ssanLogo} alt="" width={19} height={19} draggable={false} /></span>
+        <span className="brand-name">n1ssan</span>
+        <span className="brand-sub">CS2&nbsp;/&nbsp;LORE</span>
+      </a>
+      <nav className="nav glass" aria-label="Sections">
+        <button className={`tab${page === 'home' ? ' is-active' : ''}`} aria-current={page === 'home' ? 'page' : undefined} onClick={() => setPage('home')}>Home</button>
+        <button className={`tab${page === 'inventory' ? ' is-active' : ''}`} aria-current={page === 'inventory' ? 'page' : undefined} onClick={() => setPage('inventory')}>Armory</button>
+        <button className={`tab${page === 'rada' ? ' is-active' : ''}`} aria-current={page === 'rada' ? 'page' : undefined} onClick={() => setPage('rada')}>Rada</button>
+      </nav>
+      <div className="top-actions">
+        <span
+          className={`online glass${armorySaveError ? ' is-blocked' : armoryLink.state === 'connected' ? ' is-connected' : ''}`}
+          title={armorySaveError?.message ?? armoryLink.reason}
+        >
+          <span className="online-dot" />
+          {armorySaveError ? 'Save blocked' : armoryLink.state === 'disconnected' ? 'Disconnected' : armoryLink.state === 'connected' ? 'Connected' : 'Connecting'}
+        </span>
+        <ProfileCard name="Cxncer" badge="Hobbyist" bio="KDMH" githubUrl="https://github.com/Cxncer" />
+      </div>
+    </header>
+
+    {armorySaveError && <div className="armory-save-banner" role="alert">
+      <div><strong>{armorySaveError.conflict ? 'Armory revision conflict' : 'Armory save interrupted'}</strong><span>{armorySaveError.message}</span></div>
       {armorySaveError.conflict
-        ? <button onClick={() => window.location.reload()}>Reload latest inventory</button>
-        : <button onClick={() => { writeBlockedRef.current = false; setArmorySaveError(null); persistSnapshot(profiles, activeId) }}>Retry save</button>}
+        ? <button className="btn btn-solid btn-small" onClick={() => window.location.reload()}>Reload latest inventory</button>
+        : <button className="btn btn-solid btn-small" onClick={() => { writeBlockedRef.current = false; setArmorySaveError(null); persistSnapshot(profiles, activeId) }}>Retry save</button>}
     </div>}
 
-    <main className={`ob-main ${page === 'home' ? 'home-mode' : ''}`} id={page}>
-      {page === 'rada' ? <RadaPanel /> : page === 'home' ? <>
-        <section
-          className="ob-cinematic-home"
-          onPointerMove={event => {
-            if (event.pointerType !== 'mouse') return
-            const bounds = event.currentTarget.getBoundingClientRect()
-            const x = ((event.clientX - bounds.left) / bounds.width - 0.5) * 2
-            const y = ((event.clientY - bounds.top) / bounds.height - 0.5) * 2
-            const image = event.currentTarget.querySelector<HTMLImageElement>('.ob-rickshaw-stage img')
-            image?.style.setProperty('--parallax-x', `${x * 16}px`)
-            image?.style.setProperty('--parallax-y', `${y * 11}px`)
-          }}
-          onPointerLeave={event => {
-            const image = event.currentTarget.querySelector<HTMLImageElement>('.ob-rickshaw-stage img')
-            image?.style.setProperty('--parallax-x', '0px')
-            image?.style.setProperty('--parallax-y', '0px')
-          }}
-        >
-          <div className="ob-cinematic-copy">
-            <div className="ob-cinematic-kicker"><span /> COUNTER-STRIKE 2 · PERSONAL ARMORY</div>
-            <h1>Every CS2 skin.<br/><span>In a click.</span></h1>
-            
-            <ShimmerButton
-              shimmerColor="#06b6d4"
-              shimmerSize="0.08em"
-              shimmerDuration="3s"
-              borderRadius="9999px"
-              background="#050508"
-              onClick={() => { void markArmoryInitiated(); setPage('inventory'); setActiveNavIndex(1) }}
-              className="ob-initiate-specular"
-            >
-              <span>Initiate</span><span aria-hidden="true" className="ob-initiate-arrow">↗</span>
-            </ShimmerButton>
-          </div>
-          <div className="ob-rickshaw-stage" aria-hidden="true">
-            <img src={rickshawImage} alt="" />
-          </div>
-          <div className="ob-home-index">N1 / ARMORY SYSTEM <span>—</span> 001</div>
-        </section>
-      </> : <>
-      <div className="ob-breadcrumb"><span>WORKSPACE</span><b>/</b><strong>INVENTORY</strong></div>
-      <section className="ob-heading">
-        <div><h1>Your Armory<span>.</span></h1></div>
-        <div className="ob-heading-actions"><div className={`armory-connection-status ${armoryLink.state === 'connected' && !armorySaveError ? 'is-connected' : armorySaveError ? 'has-error' : armoryLink.state === 'disconnected' ? 'is-disconnected' : 'is-connecting'}`} title={armorySaveError?.message ?? armoryLink.reason}><span className="armory-status-dot" />{armoryLink.state === 'connected' && !armorySaveError ? 'CONNECTED' : armorySaveError ? 'SAVE BLOCKED' : armoryLink.state === 'disconnected' ? 'DISCONNECTED' : 'CONNECTING'}</div><div className="profile-select-label"><span>SELECTED INVENTORY PROFILE</span><ObsidianDropdown ariaLabel="Selected inventory profile" className="profile-dropdown" value={activeId} options={profiles.map(p => ({ value: p.id, label: p.name }))} onChange={switchProfile} /></div><button className="ob-button shimmer-button" onClick={() => setDialog('profiles')}>Manage profiles <span>↗</span></button><button className="ob-button secondary" onClick={undoArmoryChange} disabled={armoryApplying || !!armorySaveError} title="Restore the inventory to before the last change">Undo last change</button><button className="ob-button shimmer-button" onClick={applyArmory} disabled={armoryApplying || !!armorySaveError || totalUnits === 0}>{armoryApplying ? 'Applying…' : 'Apply to CS2'} <span>↗</span></button></div>
-      </section>
+    {page === 'home' && <DreamScene />}
 
-      <section className="ob-overview">
-        <OverviewCard totalUnits={totalUnits} counts={counts} />
-      </section>
-
-      <section className="ob-inventory-section">
-        <div className="ob-section-head"><div><h2>Inventory <span>Overview</span></h2></div><div className="ob-section-meta"><span className="live-dot" /> {visible.length} ITEMS DISPLAYED</div></div>
-        <div className="ob-toolbar"><div className="search-suggestions-anchor ob-search-anchor"><label className="ob-search"><span>⌕</span><input value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') setRecentInventorySearches(rememberSearch('inventory', search)) }} placeholder="Search your inventory..." /><kbd>⌘ K</kbd></label><SearchSuggestions query={search} values={inventorySuggestionValues} recent={recentInventorySearches} onPick={value => { setSearch(value); setRecentInventorySearches(rememberSearch('inventory', value)) }} /></div><div className="ob-sort"><span>SORT BY</span><ObsidianDropdown ariaLabel="Sort inventory" className="sort-dropdown" value={sort} options={[{ value: "Recently Added", label: "Recently Added" }, { value: "Name A–Z", label: "Name A–Z" }, { value: "Float: Lowest", label: "Float: Lowest" }, { value: "Rarity: Highest", label: "Rarity: Highest" }]} onChange={setSort} /></div><button className="ob-button shimmer-button add-item-button" onClick={() => setDialog('add')}><span>＋</span> Add item</button></div>
-        <div className="ob-filters">{['All items','Rifles','Pistols','Mid-Tier','Snipers','Knives','Gloves','Agents','Stickers','Charms','Graffiti','Music Kits','Patches','Collectibles','Tools'].map(c => <button key={c} className={category === c ? 'selected' : ''} onClick={() => setCategory(c)}>{c}<small>{c === 'All items' ? totalUnits : owned.filter(x => getCategory(x.skin) === c).reduce((n,x) => n + (x.item.quantity ?? 1), 0)}</small></button>)}</div>
-
-        {visible.length ? <div className={`ob-item-grid ${searching ? 'search-active' : ''}`}>{visible.map(({ item, skin }) => {
-          const itemKind = item.kind ?? 'skin'
-          const openItem = () => { setStorageReturnUnit(null); setSelectedInstance(item.instanceId); setDialog(isStorageUnit(skin) ? 'storage' : 'detail') }
-          if (itemKind !== 'skin') {
-            const cardType = itemKind === 'sticker' ? 'Sticker' : itemKind === 'charm' ? 'Charm' : itemKind === 'graffiti' ? 'Graffiti' : itemKind === 'music_kit' ? 'Music Kit' : itemKind === 'patch' ? 'Patch' : itemKind === 'collectible' ? 'Collectible' : 'Tool'
-            // A tool, a graffiti and a music kit carry no float or seed, so the
-            // spot where a skin's footer values go stays empty for them (the
-            // catalogue blurb used to sit there in orange). A sticker keeps its
-            // finish and a charm its pattern seed.
-            const cardDetail = itemKind === 'sticker' ? (skin.variant || undefined) : itemKind === 'charm' ? `Pattern ${Math.max(0, Math.min(1000, Number(item.seed.trim() || 0)))}` : undefined
-            return <CS2AttachmentCard key={item.instanceId} itemName={skin.name} itemType={cardType} rarity={skin.rarity} imageUrl={skin.image ?? ''} qualityOrFinish={cardDetail} quantity={item.quantity ?? 1} onOpen={openItem} onRemove={() => removeInventoryItem(item)} />
-          }
-          const stickerImages = (item.attachments?.stickers ?? []).slice(0, 5).map(sticker => imageForKit('sticker', sticker.kitId)).filter((image): image is string => !!image)
-          const charmImage = item.attachments?.charm ? imageForKit('charm', item.attachments.charm.kitId) : undefined
-          return <CS2SkinCard key={item.instanceId} weaponName={`${skin.weapon} | ${skin.name}`} rarity={skin.rarity} imageUrl={skin.image ?? ''} nameTag={item.customName.trim() || undefined} isStatTrak={getCategory(skin) !== 'Gloves' && item.stattrak} isSouvenir={getCategory(skin) !== 'Gloves' && item.souvenir === true} floatValue={!isAgent(skin) && item.float.trim() ? Number(item.float) : null} seed={!isAgent(skin) && item.seed.trim() ? Number(item.seed) : null} stickers={stickerImages} charm={charmImage} onOpen={openItem} onRemove={() => removeInventoryItem(item)} />
-        })}</div> : <div className="ob-empty"><span>⌕</span><h3>Nothing in this view</h3><p>Try another filter or add an item from the catalogue.</p><button className="ob-button shimmer-button" onClick={() => { setCategory('All items'); setSearch('') }}>Clear filters</button></div>}
-      </section>
-      <footer className="ob-footer"><span>n1ssan <b>/</b> ARMORY</span><span>{'INVENTORY WORKSPACE'} <i /> PREVIEW BUILD</span><span>COUNTER-STRIKE 2</span></footer>
-      </>}
+    {page === 'rada' ? <main className="rada-page"><RadaPanel /></main>
+    : page === 'home' ? <main className="home-page panel-home">
+      <div className="home-copy">
+        <p className="eyebrow reveal"><span className="spark">✦</span> Counter-Strike 2 · personal armory</p>
+        <h1 className="hero-title reveal">
+          <span className="title-line">Every CS2 skin.</span>
+          <span className="title-line em">In a click.</span>
+        </h1>
+        <div className="cta-row reveal">
+          <button className="btn btn-solid" onClick={() => { void markArmoryInitiated(); setPage('inventory') }}>
+            Open Armory <span className="arrow">↗</span>
+          </button>
+        </div>
+      </div>
+      <div className="meta-row reveal">
+        <div className="meta"><span className="meta-k">Items</span><span className="meta-v">{totalUnits} piece{totalUnits === 1 ? '' : 's'}</span></div>
+        <div className="meta"><span className="meta-k">Profile</span><span className="meta-v">{profiles.find(p => p.id === activeId)?.name ?? 'No profile'}</span></div>
+        <div className="meta"><span className="meta-k">Link</span><span className="meta-v">{armoryLink.state === 'connected' ? 'Connected' : armoryLink.state === 'disconnected' ? 'Disconnected' : 'Connecting'}</span></div>
+      </div>
     </main>
+    : <main className="armory-page">
+      <div className="armory-overview">
+        <div className="overview-total">
+          <span className="micro">Items in inventory</span>
+          <b>{String(totalUnits).padStart(2, '0')}</b>
+          <small>Across your collection</small>
+        </div>
+        <div className="overview-grid">
+          {counts.map(count => (
+            <div className="overview-stat" key={count.label}>
+              <strong>{String(count.count).padStart(2, '0')}</strong>
+              <small>{count.label}</small>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="armory-inner">
+        <aside className="armory-intro">
+          <p className="armory-eyebrow"><span className="spark">✦</span> Collection · your case</p>
+          <h1 className="armory-title">Your <em>Armory</em></h1>
+          <p className="armory-lede">{totalUnits} piece{totalUnits === 1 ? '' : 's'} under a white case. Every skin, sticker and charm in this profile.</p>
+
+          <div className="armory-profile">
+            <span className="avatar">{(profiles.find(p => p.id === activeId)?.name ?? 'n').trim().charAt(0).toUpperCase() || 'N'}</span>
+            <div className="profile-copy">
+              <span className="meta-k">Inventory profile</span>
+              <span className="meta-v">{profiles.find(p => p.id === activeId)?.name ?? 'No profile'}</span>
+            </div>
+            <button className="profile-switch" onClick={() => setDialog('profiles')}>Manage</button>
+          </div>
+
+          <div className="armory-actions">
+            <button className="btn btn-solid" onClick={applyArmory} disabled={armoryApplying || !!armorySaveError || totalUnits === 0}>
+              {armoryApplying ? 'Applying…' : 'Apply to CS2'} <span className="arrow">↗</span>
+            </button>
+            <button className="btn btn-glass" onClick={undoArmoryChange} disabled={armoryApplying || !!armorySaveError}>Undo last change</button>
+          </div>
+
+          <p className="armory-status"><span className="status-dot" />{armoryLink.reason}</p>
+
+          {features && <div className="ob-extra-features">
+            <ExtraFeaCard initial={features} onToggleChange={changeFeatures} />
+          </div>}
+        </aside>
+
+        <section className="armory-main">
+          <div className="armory-case">
+            <div className="case-head">
+              <span className="micro">On the shelf</span>
+              <span className="micro dim">{visible.length} / {owned.length} pieces</span>
+            </div>
+
+            <div className="armory-toolbar">
+              <label className="search">
+                <span aria-hidden="true">⌕</span>
+                <input
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  onKeyDown={event => { if (event.key === 'Enter') rememberSearch('inventory', search) }}
+                  placeholder="Search your inventory…"
+                  aria-label="Search your inventory"
+                  autoComplete="off"
+                />
+              </label>
+              <div className="armory-sort">
+                <span className="micro">Sort</span>
+                <select aria-label="Sort the shelf" value={sort} onChange={event => setSort(event.target.value)}>
+                  <option value="Recently Added">Recently added</option>
+                  <option value="Name A–Z">Name A–Z</option>
+                  <option value="Float: Lowest">Float: lowest</option>
+                  <option value="Rarity: Highest">Rarity: highest</option>
+                </select>
+              </div>
+              <button className="btn btn-solid btn-small" onClick={() => setDialog('add')}>Add item <span className="arrow">↗</span></button>
+            </div>
+
+            <div className="armory-filters" role="group" aria-label="Filter by category">
+              {['All items', 'Rifles', 'Pistols', 'Mid-Tier', 'Snipers', 'Knives', 'Gloves', 'Agents', 'Stickers', 'Charms', 'Graffiti', 'Music Kits', 'Patches', 'Collectibles', 'Tools'].map(label => (
+                <button
+                  key={label}
+                  className={category === label ? 'is-active' : undefined}
+                  onClick={() => setCategory(label)}
+                >
+                  {label}
+                  <small>{label === 'All items' ? totalUnits : owned.filter(entry => getCategory(entry.skin) === label).reduce((sum, entry) => sum + (entry.item.quantity ?? 1), 0)}</small>
+                </button>
+              ))}
+            </div>
+
+            {visible.length ? <div className="armory-grid">{visible.map(({ item, skin }) => {
+              const itemKind = item.kind ?? 'skin'
+              const categoryLabel = getCategory(skin)
+              const tint = rarityTextColor(skin)
+              const openItem = () => { setStorageReturnUnit(null); setSelectedInstance(item.instanceId); setDialog(isStorageUnit(skin) ? 'storage' : 'detail') }
+              const removeItem = (event: { stopPropagation: () => void }) => { event.stopPropagation(); removeInventoryItem(item) }
+
+              if (itemKind !== 'skin') {
+                const cardType = itemKind === 'sticker' ? 'Sticker' : itemKind === 'charm' ? 'Charm' : itemKind === 'graffiti' ? 'Graffiti' : itemKind === 'music_kit' ? 'Music Kit' : itemKind === 'patch' ? 'Patch' : itemKind === 'collectible' ? 'Collectible' : itemKind === 'case' ? 'Case' : itemKind === 'key' ? 'Key' : 'Tool'
+                return <article
+                  key={item.instanceId}
+                  className="inv-card"
+                  tabIndex={0}
+                  role="button"
+                  aria-label={skin.name}
+                  onClick={openItem}
+                  onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openItem() } }}
+                >
+                  <button className="skin-remove" aria-label={`Remove ${skin.name}`} onClick={removeItem}>×</button>
+                  <h4>{skin.name}</h4>
+                  <div className="inv-sub">
+                    <span className="inv-rarity" style={{ color: tint }}>{skin.rarity}</span>
+                    <span className="inv-qty">{(item.quantity ?? 1) > 1 ? `×${item.quantity}` : ''}</span>
+                  </div>
+                  <div className="inv-art">{skin.image && <img src={skin.image} alt="" loading="lazy" draggable={false} />}</div>
+                  <span className="inv-type">{cardType}</span>
+                </article>
+              }
+
+              const stickerChips = (item.attachments?.stickers ?? []).slice(0, 5).map(sticker => imageForKit('sticker', sticker.kitId)).filter((image): image is string => !!image)
+              const charmChip = item.attachments?.charm ? imageForKit('charm', item.attachments.charm.kitId) : undefined
+              const floatValue = !isAgent(skin) && item.float.trim() ? Number(item.float) : null
+              const wear = floatValue === null ? ''
+                : floatValue <= 0.07 ? 'FN' : floatValue <= 0.15 ? 'MW' : floatValue <= 0.38 ? 'FT' : floatValue <= 0.45 ? 'WW' : 'BS'
+
+              return <article
+                key={item.instanceId}
+                className="skin-card"
+                style={{ '--tint': tint, '--tint-soft': `${tint}33` } as React.CSSProperties}
+                tabIndex={0}
+                role="button"
+                aria-label={`${skin.weapon} ${skin.name}`}
+                onClick={openItem}
+                onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openItem() } }}
+              >
+                <button className="skin-remove" aria-label={`Remove ${skin.name}`} onClick={removeItem}>×</button>
+                <div className="skin-top">
+                  <h3 className="skin-name">{skin.weapon} <em>{skin.name}</em></h3>
+                  <span className="skin-rarity" style={{ color: tint }}>
+                    {skin.rarity} · {item.stattrak ? 'StatTrak' : item.souvenir ? 'Souvenir' : categoryLabel}
+                  </span>
+                  {item.customName.trim() && <span className="skin-tagline">{item.customName}</span>}
+                </div>
+                <div className="skin-art">
+                  {skin.image && <img src={skin.image} alt="" draggable={false} loading="lazy" />}
+                  {(stickerChips.length > 0 || charmChip) && <div className="skin-chips">
+                    {stickerChips.map((image, index) => <span className="skin-chip" key={`sticker-${index}`}><img src={image} alt="" /></span>)}
+                    {charmChip && <span className="skin-chip is-charm"><img src={charmChip} alt="" /></span>}
+                  </div>}
+                </div>
+                <div className="skin-foot">
+                  <span>Float <b>{floatValue === null ? '—' : item.float}</b></span>
+                  {wear && <span className="skin-wear">{wear}</span>}
+                </div>
+              </article>
+            })}</div> : <div className="armory-empty">
+              <h3>Nothing on this shelf</h3>
+              <p>Try another filter, or add an item from the catalogue.</p>
+              <button className="btn btn-solid btn-small" onClick={() => { setCategory('All items'); setSearch('') }}>Clear filters</button>
+            </div>}
+
+            <div className="case-foot">
+              <span>Skin cards carry float and seed. Small cards hold stickers, charms and tools.</span>
+              <span className="micro dim">N1SSAN / ARMORY</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>}
 
     {notice && <div className="ob-notification-stack" role="status" aria-live="polite"><div className="ob-notification-icon">✓</div><div className="ob-notification-copy"><strong>Inventory updated</strong><span>{notice}</span></div><button aria-label="Dismiss notification" onClick={() => setNotice('')}>×</button><i className="ob-notification-timer" /></div>}
 
