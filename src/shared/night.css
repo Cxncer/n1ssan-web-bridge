@@ -1,0 +1,898 @@
+/* ============================================================
+   n1ssan · day / night Obsidian window
+   Night art comes from assets/images/dreamy-night/:
+     sky        -> 7_sky.png
+     far ridge  -> 4_close_mountain_with_grass.png
+     clouds     -> 3_moss_rock.png
+     close hill -> 2_clouds_fogs.png
+     moss rock  -> 1_mountain_in_the_distance.png
+     character  -> 5_character_model.png (scaled to the day spot)
+     page wall  -> final_night_scene.png (Armory / Rada wallpaper)
+   Every rule is scoped to html[data-theme="night"], so day mode is unchanged.
+   ============================================================ */
+
+/* ---------- the icon-only day / night button ---------- */
+.theme-toggle {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  z-index: 88;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 50%;
+  color: #20302a;
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.86), rgba(245, 242, 234, 0.66));
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 12px 30px rgba(18, 35, 28, 0.26), inset 0 1px 0 #fff;
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  transition: transform 0.35s var(--ease), background 0.4s ease, color 0.35s ease, box-shadow 0.4s ease, border-color 0.4s ease;
+}
+.theme-toggle:hover {
+  transform: translateY(-2px) scale(1.05);
+  background: linear-gradient(150deg, #ffffff, rgba(246, 244, 238, 0.94));
+}
+.theme-toggle:active { transform: translateY(0) scale(0.96); }
+.theme-toggle:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.95);
+  outline-offset: 3px;
+}
+.theme-toggle svg {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  transition: opacity 0.35s ease, transform 0.55s var(--ease);
+}
+.theme-toggle .icon-sun { opacity: 1; transform: rotate(0deg) scale(1); }
+.theme-toggle .icon-moon { opacity: 0; transform: rotate(-45deg) scale(0.55); }
+
+html[data-theme="night"] .theme-toggle {
+  color: #dbe9ff;
+  background: linear-gradient(150deg, rgba(28, 52, 92, 0.86), rgba(11, 24, 46, 0.76));
+  border-color: rgba(170, 205, 255, 0.36);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(200, 225, 255, 0.24);
+}
+html[data-theme="night"] .theme-toggle:hover {
+  background: linear-gradient(150deg, rgba(38, 68, 116, 0.92), rgba(15, 32, 60, 0.84));
+}
+html[data-theme="night"] .theme-toggle .icon-sun { opacity: 0; transform: rotate(45deg) scale(0.55); }
+html[data-theme="night"] .theme-toggle .icon-moon {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+  filter: drop-shadow(0 0 8px rgba(160, 200, 255, 0.65));
+}
+
+/* soft veil that eases every switch */
+.theme-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(ellipse at 50% 46%, rgba(130, 165, 220, 0.16) 0%, rgba(10, 22, 42, 0.5) 62%, rgba(4, 10, 20, 0.72) 100%);
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
+  transition: opacity 0.42s ease;
+}
+html.theme-fading.to-night .theme-veil { opacity: 1; }
+html.theme-fading.to-day .theme-veil {
+  opacity: 1;
+  background: radial-gradient(ellipse at 50% 46%, rgba(255, 255, 255, 0.34) 0%, rgba(235, 241, 248, 0.6) 62%, rgba(222, 231, 242, 0.74) 100%);
+}
+.theme-toggle:disabled { cursor: default; }
+
+/* give the button its own corner on Home and Rada */
+.meta-row {
+  left: calc(4.2vw + 58px);
+  width: min(620px, calc(62vw - 58px));
+}
+.armory-page { padding-bottom: 84px; }
+
+/* ---------- smooth scene crossfade ---------- */
+.scenery .bg-layer,
+.static-wall img,
+.cloud-track,
+.bg-stage,
+.bg-stage::after,
+.bg-bloom,
+.bg-orbs i,
+.bg-rays,
+.bg-haze,
+.bg-vignette,
+.moss-stage .bg-layer,
+.charm-canvas canvas,
+.overlay-stage.moss-lip .bg-layer {
+  transition: opacity 1.15s cubic-bezier(0.4, 0, 0.2, 1), filter 1.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.night-only { opacity: 0; }
+html[data-theme="night"] .night-only { opacity: 1; }
+html[data-theme="night"] .day-only { opacity: 0; }
+
+/* the night character png is a large cut-out; this transform lands it on the
+   exact spot it has in final_night_scene.png (x 1084..1274, y 428..632) */
+.layer-character-night {
+  transform-origin: 0 0;
+  transform: translate(59.84%, 47.5%) scale(0.3854, 0.3849);
+  filter: brightness(0.92) saturate(0.95);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 91%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 91%, rgba(0, 0, 0, 0) 100%);
+}
+
+/* ============================================================
+   NIGHT THEME
+   ============================================================ */
+html[data-theme="night"] { background: #071120; }
+html[data-theme="night"] body {
+  background:
+    linear-gradient(180deg, rgba(5, 12, 24, 0.34), rgba(4, 10, 20, 0.22) 46%, rgba(3, 8, 16, 0.42)),
+    url('../../assets/images/dreamy-night/final_night_scene.png') center / cover no-repeat fixed #071120;
+}
+html[data-theme="night"] .scenery { background: #06101e; }
+html[data-theme="night"] .page-veil {
+  background: radial-gradient(ellipse at 50% 42%, #0b1a2e, #03080f 78%);
+}
+html[data-theme="night"] ::selection { background: rgba(190, 218, 255, 0.9); color: #0d1a2e; }
+html[data-theme="night"] ::-webkit-scrollbar-thumb { background: rgba(170, 200, 240, 0.28); }
+
+/* ---------- night scenery grading ---------- */
+html[data-theme="night"] .bg-stage {
+  filter: blur(0.6px) saturate(1.04) contrast(1.03) brightness(0.9);
+}
+/* soft feather at the top of the night ridges and close hills, so they melt
+   into the starry sky instead of ending on a hard cut */
+html[data-theme="night"] .layer-far.night-only {
+  filter: brightness(0.86) saturate(0.88) contrast(0.98);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 23%, rgba(0, 0, 0, 0.22) 30%, rgba(0, 0, 0, 0.62) 38%, rgba(0, 0, 0, 0.92) 46%, #000 54%);
+  mask-image: linear-gradient(to bottom, transparent 23%, rgba(0, 0, 0, 0.22) 30%, rgba(0, 0, 0, 0.62) 38%, rgba(0, 0, 0, 0.92) 46%, #000 54%);
+}
+html[data-theme="night"] .layer-close.night-only {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 25%, rgba(0, 0, 0, 0.34) 32%, rgba(0, 0, 0, 0.8) 40%, #000 48%);
+  mask-image: linear-gradient(to bottom, transparent 25%, rgba(0, 0, 0, 0.34) 32%, rgba(0, 0, 0, 0.8) 40%, #000 48%);
+}
+/* moonlit haze band that ties the sky and the far ridge together */
+.bg-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(46% 20% at 50% 40%, rgba(150, 190, 250, 0.24), rgba(120, 165, 235, 0.08) 55%, transparent 78%),
+    linear-gradient(180deg, transparent 26%, rgba(130, 172, 238, 0.14) 35%, rgba(130, 172, 238, 0.06) 44%, transparent 56%);
+  mix-blend-mode: screen;
+}
+html[data-theme="night"] .bg-stage::after { opacity: 1; }
+html[data-theme="night"] .moss-stage .night-only {
+  filter: brightness(0.74) saturate(0.86) contrast(1.04) hue-rotate(6deg);
+}
+html[data-theme="night"] .moss-lip .night-only {
+  filter: brightness(0.74) saturate(0.86) contrast(1.04) hue-rotate(6deg);
+}
+html[data-theme="night"] .bg-bloom.bloom-a {
+  opacity: 0.16;
+  filter: blur(46px) hue-rotate(190deg) saturate(0.8);
+}
+html[data-theme="night"] .bg-bloom.bloom-b {
+  opacity: 0.14;
+  filter: blur(90px) hue-rotate(195deg) saturate(0.8);
+}
+html[data-theme="night"] .bg-orbs i {
+  opacity: 0.2;
+  background: radial-gradient(circle, rgba(200, 224, 255, 0.85) 0%, rgba(150, 190, 255, 0.2) 38%, rgba(150, 190, 255, 0) 70%);
+  filter: blur(8px);
+}
+html[data-theme="night"] .bg-orbs i:nth-child(2) { opacity: 0.14; }
+html[data-theme="night"] .bg-orbs i:nth-child(3) { opacity: 0.08; }
+html[data-theme="night"] .bg-rays {
+  opacity: 0.16;
+  filter: blur(26px) hue-rotate(185deg) saturate(0.7);
+}
+html[data-theme="night"] .bg-haze {
+  opacity: 0.2;
+  filter: hue-rotate(190deg) saturate(0.8);
+}
+html[data-theme="night"] .bg-vignette {
+  background:
+    linear-gradient(90deg, rgba(3, 8, 18, 0.66) 0%, rgba(3, 8, 18, 0.28) 28%, transparent 52%),
+    linear-gradient(0deg, rgba(2, 6, 14, 0.62) 0%, rgba(2, 6, 14, 0.18) 24%, transparent 48%),
+    radial-gradient(120% 100% at 62% 40%, transparent 46%, rgba(2, 6, 14, 0.5) 100%);
+}
+html[data-theme="night"] .mote {
+  background: #e6f0ff;
+  box-shadow: 0 0 calc(var(--s) * 3) calc(var(--s) * 0.55) rgba(180, 210, 255, 0.75);
+}
+html[data-theme="night"] .mote.big { box-shadow: 0 0 30px 10px rgba(150, 190, 255, 0.32); }
+html[data-theme="night"] .charm-canvas canvas {
+  filter: brightness(0.9) saturate(0.94) drop-shadow(0 8px 16px rgba(0, 4, 12, 0.58)) drop-shadow(0 0 20px rgba(150, 190, 255, 0.22));
+}
+html[data-theme="night"] .overlay-stage.moss-shadow {
+  background: radial-gradient(ellipse 9.2% 4.6% at 44.6% 74.2%,
+    rgba(2, 6, 14, 0.72) 0%,
+    rgba(2, 6, 14, 0.48) 34%,
+    rgba(2, 6, 14, 0.16) 66%,
+    rgba(2, 6, 14, 0) 100%);
+}
+html[data-theme="night"] .static-wall::after {
+  background:
+    linear-gradient(90deg, rgba(3, 8, 18, 0.7) 0%, rgba(3, 8, 18, 0.34) 28%, transparent 52%),
+    linear-gradient(0deg, rgba(2, 6, 14, 0.66) 0%, rgba(2, 6, 14, 0.2) 22%, transparent 44%);
+}
+
+/* ---------- top bar ---------- */
+html[data-theme="night"] .nav {
+  background: linear-gradient(160deg, rgba(8, 18, 34, 0.74), rgba(8, 18, 34, 0.5));
+  border-color: rgba(160, 200, 255, 0.3);
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(190, 220, 255, 0.24);
+}
+html[data-theme="night"] .nav-glide {
+  background: linear-gradient(180deg, rgba(238, 245, 255, 0.97), rgba(207, 222, 244, 0.9));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36), inset 0 1px 0 #fff;
+}
+html[data-theme="night"] .tab { color: rgba(224, 237, 255, 0.78); }
+html[data-theme="night"] .tab:hover { color: #fff; }
+html[data-theme="night"] .tab.is-active {
+  color: #14243c;
+  background: linear-gradient(180deg, #eaf2ff, #cddbf0);
+  box-shadow: 6px 18px rgba(0, 0, 0, 0.36), inset 0 1px 0 #fff;
+}
+html[data-theme="night"] .online {
+  color: rgba(224, 238, 255, 0.86);
+  background: linear-gradient(150deg, rgba(10, 24, 44, 0.68), rgba(8, 18, 34, 0.46));
+  border-color: rgba(160, 200, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.2);
+}
+html[data-theme="night"] .online.is-connected { color: #d9f2ff; }
+html[data-theme="night"] .online.is-blocked { color: #ffd7d2; }
+html[data-theme="night"] .online-dot {
+  background: #b9e0ff;
+  box-shadow: 0 0 10px 2px rgba(140, 200, 255, 0.8);
+}
+html[data-theme="night"] .brand-mark img { filter: drop-shadow(0 0 8px rgba(170, 210, 255, 0.55)); }
+html[data-theme="night"] .brand-name { text-shadow: 0 2px 18px rgba(0, 0, 0, 0.5); }
+html[data-theme="night"] .brand-sub { color: rgba(205, 224, 250, 0.62); }
+
+/* the release badge */
+html[data-theme="night"] .dream-shell .n1-version-badge {
+  border-color: rgba(160, 200, 255, 0.28);
+  background: rgba(8, 18, 34, 0.62);
+  color: rgba(214, 230, 252, 0.78);
+}
+
+/* developer bubble in the top bar */
+html[data-theme="night"] .topbar .profile-anchor .profile-card {
+  background: linear-gradient(150deg, rgba(10, 24, 44, 0.72), rgba(8, 18, 34, 0.48));
+  border-color: rgba(160, 200, 255, 0.32);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(190, 220, 255, 0.22);
+}
+html[data-theme="night"] .topbar .profile-anchor .profile-card.expanded {
+  background: linear-gradient(150deg, rgba(17, 34, 60, 0.97), rgba(9, 21, 40, 0.95));
+  border-color: rgba(160, 200, 255, 0.3);
+  box-shadow: 0 34px 80px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(190, 220, 255, 0.2);
+}
+html[data-theme="night"] .topbar .profile-anchor .close-pill {
+  background: rgba(10, 24, 44, 0.8);
+  border-color: rgba(170, 205, 255, 0.34);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .topbar .profile-anchor .dev-badge {
+  background: rgba(130, 170, 230, 0.2);
+  border-color: rgba(170, 205, 255, 0.36);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .topbar .profile-anchor .bio-text { color: #eaf2ff; }
+html[data-theme="night"] .topbar .profile-anchor .github-btn {
+  background: #eaf2ff;
+  border-color: #eaf2ff;
+  color: #14243c;
+}
+
+/* ---------- shared hero type ---------- */
+html[data-theme="night"] .hero-title { text-shadow: 0 8px 46px rgba(0, 4, 12, 0.55); }
+html[data-theme="night"] .eyebrow { color: rgba(224, 237, 255, 0.8); text-shadow: 0 2px 14px rgba(0, 4, 12, 0.55); }
+html[data-theme="night"] .panel-title { text-shadow: 0 8px 40px rgba(0, 4, 12, 0.5); }
+html[data-theme="night"] .panel-lede { color: rgba(220, 234, 255, 0.78); }
+html[data-theme="night"] .spark { text-shadow: 0 0 14px rgba(190, 220, 255, 0.95); }
+
+/* ---------- buttons ---------- */
+html[data-theme="night"] .btn-solid {
+  background: linear-gradient(160deg, #f4f8ff, #d7e2f3);
+  color: #14243c;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), inset 0 1px 0 #fff, inset 0 -1px 0 rgba(20, 36, 60, 0.16);
+}
+html[data-theme="night"] .btn-solid:hover { box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), inset 0 1px 0 #fff; }
+html[data-theme="night"] .btn-glass {
+  background: rgba(120, 160, 220, 0.12);
+  border-color: rgba(170, 205, 255, 0.32);
+  color: #eaf2ff;
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.24), 0 10px 30px rgba(0, 0, 0, 0.3);
+}
+html[data-theme="night"] .btn-glass:hover { background: rgba(130, 175, 240, 0.22); }
+
+/* ---------- Home meta bar ---------- */
+html[data-theme="night"] .meta-row {
+  background: linear-gradient(150deg, rgba(12, 26, 48, 0.76), rgba(9, 20, 38, 0.52) 60%, rgba(12, 26, 48, 0.66));
+  border: 1px solid rgba(160, 200, 255, 0.24);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(190, 220, 255, 0.2);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .meta + .meta { border-left-color: rgba(160, 200, 255, 0.18); }
+html[data-theme="night"] .meta-k { color: rgba(198, 219, 248, 0.58); }
+html[data-theme="night"] .meta-v { color: rgba(232, 242, 255, 0.92); }
+html[data-theme="night"] .meta-v em { color: #fff; }
+
+/* ---------- Rada ---------- */
+html[data-theme="night"] .rada-copy blockquote { color: #f2f7ff; text-shadow: 0 3px 22px rgba(0, 4, 12, 0.6); }
+html[data-theme="night"] .rada-lore { color: rgba(222, 236, 255, 0.86); text-shadow: 0 2px 16px rgba(0, 4, 12, 0.6); }
+html[data-theme="night"] .rada-role { color: rgba(220, 234, 255, 0.85); }
+html[data-theme="night"] .tags span {
+  border-color: rgba(165, 200, 250, 0.32);
+  background: rgba(8, 18, 36, 0.5);
+  color: rgba(228, 240, 255, 0.88);
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.18);
+}
+html[data-theme="night"] .ob-rada-head h2,
+html[data-theme="night"] .ob-rada-head h2 span { color: #f2f7ff !important; }
+html[data-theme="night"] .ob-rada-head p { color: rgba(220, 234, 255, 0.78) !important; }
+html[data-theme="night"] .ob-rada-login {
+  background: linear-gradient(150deg, rgba(17, 34, 60, 0.97), rgba(9, 21, 40, 0.95));
+  border: 1px solid rgba(160, 200, 255, 0.26);
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(190, 220, 255, 0.2);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .ob-rada-login .dialog-head { border-bottom-color: rgba(170, 205, 255, 0.16) !important; }
+html[data-theme="night"] .ob-rada-login .dialog-head h3 { color: #f2f7ff; }
+html[data-theme="night"] .ob-rada-login .dialog-head p { color: rgba(214, 230, 252, 0.72) !important; }
+html[data-theme="night"] .ob-rada-login .rada-field { color: rgba(198, 219, 248, 0.6); }
+html[data-theme="night"] .ob-rada-login .rada-field input {
+  background: rgba(7, 17, 33, 0.72);
+  border-color: rgba(160, 200, 255, 0.22);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .ob-rada-login .ob-button.shimmer-button {
+  background: linear-gradient(160deg, #f4f8ff, #d7e2f3);
+  border-color: #fff;
+  color: #14243c;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), inset 0 1px 0 #fff;
+}
+html[data-theme="night"] .ob-rada-denied {
+  background: rgba(140, 48, 44, 0.28);
+  border-color: rgba(255, 160, 150, 0.36);
+  color: #ffb9b1;
+}
+html[data-theme="night"] .ob-rada-note,
+html[data-theme="night"] .ob-rada-summary {
+  background: rgba(10, 24, 46, 0.72);
+  border-color: rgba(160, 200, 255, 0.24);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .ob-rada-summary em { color: #ffd38a; }
+html[data-theme="night"] .ob-rada-diagnostics {
+  border-color: rgba(160, 200, 255, 0.24) !important;
+  background: rgba(10, 24, 46, 0.62) !important;
+  color: rgba(228, 240, 255, 0.88);
+}
+html[data-theme="night"] .ob-rada-diagnostics summary,
+html[data-theme="night"] .ob-rada-diagnostics summary small { color: rgba(214, 230, 252, 0.8) !important; }
+html[data-theme="night"] .ob-rada-panel .diagnostic-summary {
+  background: rgba(10, 24, 46, 0.68) !important;
+  border-color: rgba(160, 200, 255, 0.24) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .ob-rada-panel .diagnostic-summary strong { color: #f2f7ff !important; }
+html[data-theme="night"] .ob-rada-panel .diagnostic-summary small { color: rgba(214, 230, 252, 0.68) !important; }
+html[data-theme="night"] .ob-rada-panel .seed-hint { color: rgba(214, 230, 252, 0.66) !important; }
+html[data-theme="night"] .ob-rada-panel .dialog-foot {
+  color: rgba(214, 230, 252, 0.55) !important;
+  border-top-color: rgba(170, 205, 255, 0.16) !important;
+}
+html[data-theme="night"] .rada-toggle-track {
+  border-color: rgba(180, 210, 255, 0.36) !important;
+  background: rgba(140, 175, 230, 0.2) !important;
+}
+
+/* ---------- Armory intro ---------- */
+html[data-theme="night"] .armory-intro::before {
+  background: radial-gradient(ellipse at 42% 44%, rgba(2, 8, 18, 0.62), rgba(2, 8, 18, 0.26) 56%, transparent 76%);
+}
+html[data-theme="night"] .armory-profile {
+  background: linear-gradient(160deg, rgba(10, 24, 46, 0.62), rgba(8, 18, 34, 0.4));
+  border-color: rgba(160, 200, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.2), 0 10px 26px rgba(0, 0, 0, 0.32);
+}
+html[data-theme="night"] .armory-profile .avatar {
+  background: radial-gradient(circle at 32% 26%, #eaf2ff, rgba(190, 215, 255, 0.5) 60%, rgba(90, 130, 200, 0.4));
+  border-color: rgba(190, 220, 255, 0.6);
+  color: #14243c;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.3), inset 0 1px 0 #fff;
+}
+html[data-theme="night"] .profile-switch {
+  border-color: rgba(170, 205, 255, 0.34);
+  background: rgba(120, 160, 220, 0.16);
+  color: rgba(228, 240, 255, 0.92);
+}
+html[data-theme="night"] .profile-switch:hover { background: #eaf2ff; color: #14243c; }
+
+/* Extra Features card (React build) */
+html[data-theme="night"] .dream-shell .extra-fea-card {
+  background: linear-gradient(160deg, rgba(10, 24, 46, 0.58), rgba(8, 18, 34, 0.38)) !important;
+  border-color: rgba(160, 200, 255, 0.26) !important;
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.2), 0 12px 30px rgba(0, 0, 0, 0.32) !important;
+}
+html[data-theme="night"] .extra-fea-header h2 { color: rgba(214, 230, 252, 0.72); }
+html[data-theme="night"] .extra-fea-item { border-top-color: rgba(170, 205, 255, 0.16); }
+html[data-theme="night"] .extra-fea-title { color: rgba(228, 240, 255, 0.9); }
+html[data-theme="night"] .extra-fea-card .toggle-switch {
+  background: rgba(140, 175, 230, 0.2) !important;
+  border-color: rgba(180, 210, 255, 0.36) !important;
+}
+html[data-theme="night"] .extra-fea-card .toggle-switch.on {
+  background: rgba(120, 185, 255, 0.4) !important;
+  border-color: rgba(180, 220, 255, 0.75) !important;
+}
+
+/* ---------- Armory overview ---------- */
+html[data-theme="night"] .armory-overview {
+  background: linear-gradient(150deg, rgba(14, 30, 54, 0.84), rgba(8, 19, 38, 0.6) 52%, rgba(13, 28, 52, 0.78));
+  border: 1px solid rgba(160, 200, 255, 0.24);
+  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(190, 220, 255, 0.18);
+  color: #eaf2ff;
+  backdrop-filter: blur(28px) saturate(130%);
+  -webkit-backdrop-filter: blur(28px) saturate(130%);
+}
+html[data-theme="night"] .overview-total {
+  background: linear-gradient(155deg, rgba(62, 104, 166, 0.62) 0%, rgba(38, 72, 126, 0.48) 46%, rgba(16, 34, 64, 0.78) 100%);
+  border-color: rgba(165, 200, 255, 0.26);
+  box-shadow: inset 0 1px 0 rgba(200, 225, 255, 0.26), 0 16px 38px rgba(0, 0, 0, 0.34);
+  color: #eef5ff;
+  text-shadow: none;
+}
+html[data-theme="night"] .overview-total .micro { color: rgba(204, 224, 252, 0.78) !important; }
+html[data-theme="night"] .overview-total b { color: #f4f8ff; }
+html[data-theme="night"] .overview-total small { color: rgba(204, 224, 252, 0.6) !important; }
+html[data-theme="night"] .armory-overview .overview-stat { border-left-color: rgba(170, 205, 255, 0.14) !important; }
+html[data-theme="night"] .overview-stat strong { color: #eef5ff !important; }
+html[data-theme="night"] .overview-stat small { color: rgba(204, 224, 252, 0.68) !important; }
+
+/* ---------- Armory case ---------- */
+html[data-theme="night"] .armory-case {
+  background: linear-gradient(150deg, rgba(13, 28, 52, 0.86), rgba(8, 19, 38, 0.66) 50%, rgba(12, 26, 48, 0.8));
+  border: 1px solid rgba(155, 195, 245, 0.22);
+  box-shadow: 0 30px 74px rgba(0, 0, 0, 0.52), 0 2px 10px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(190, 220, 255, 0.16);
+  color: #eaf2ff;
+  backdrop-filter: blur(30px) saturate(130%);
+  -webkit-backdrop-filter: blur(30px) saturate(130%);
+}
+html[data-theme="night"] .armory-case .micro,
+html[data-theme="night"] .armory-mini .micro { color: rgba(200, 221, 250, 0.64); }
+html[data-theme="night"] .armory-case .dim,
+html[data-theme="night"] .armory-mini .dim { color: rgba(200, 221, 250, 0.44); }
+html[data-theme="night"] .armory-toolbar { border-top-color: rgba(170, 205, 255, 0.14); }
+html[data-theme="night"] .search {
+  background: rgba(7, 17, 33, 0.64) !important;
+  border: 1px solid rgba(160, 200, 255, 0.22) !important;
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.12) !important;
+  color: rgba(198, 219, 248, 0.6);
+}
+html[data-theme="night"] .search input { color: #eaf2ff; }
+html[data-theme="night"] .search input::placeholder { color: rgba(198, 219, 248, 0.42); }
+html[data-theme="night"] .search:focus-within {
+  border-color: rgba(180, 212, 255, 0.48) !important;
+  background: rgba(9, 22, 42, 0.88) !important;
+}
+html[data-theme="night"] .armory-sort .micro { color: rgba(198, 219, 248, 0.5); }
+html[data-theme="night"] .armory-sort select {
+  border: 1px solid rgba(160, 200, 255, 0.22);
+  background-color: rgba(7, 17, 33, 0.64);
+  color: #eaf2ff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23cfe2ff' stroke-width='1.3' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+html[data-theme="night"] .armory-sort select option { background: #0c1c34; color: #eaf2ff; }
+html[data-theme="night"] .armory-filters button {
+  border: 1px solid rgba(160, 200, 255, 0.18);
+  background: rgba(130, 170, 230, 0.1);
+  color: rgba(224, 238, 255, 0.82);
+}
+html[data-theme="night"] .armory-filters button small { color: rgba(198, 219, 248, 0.48); }
+html[data-theme="night"] .armory-filters button:hover {
+  background: rgba(140, 180, 240, 0.22);
+  color: #fff;
+}
+html[data-theme="night"] .armory-filters button.is-active {
+  background: linear-gradient(180deg, #eaf2ff, #cddbf0);
+  border-color: rgba(210, 228, 255, 0.9);
+  color: #14243c;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+}
+html[data-theme="night"] .armory-filters button.is-active small { color: rgba(20, 36, 60, 0.6); }
+
+/* ---------- skin cards ---------- */
+html[data-theme="night"] .skin-card {
+  background: linear-gradient(150deg, rgba(21, 40, 70, 0.9), rgba(11, 25, 46, 0.74) 62%, rgba(17, 34, 60, 0.86));
+  border: 1px solid rgba(160, 200, 255, 0.22);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(190, 220, 255, 0.16);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .dream-shell .skin-card { border-top-color: rgba(160, 200, 255, 0.3) !important; }
+html[data-theme="night"] .skin-card:hover,
+html[data-theme="night"] .skin-card:focus-visible {
+  border-color: rgba(190, 220, 255, 0.5);
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(200, 225, 255, 0.22);
+}
+html[data-theme="night"] .skin-name { color: #f0f6ff; }
+html[data-theme="night"] .skin-name em { color: rgba(206, 225, 252, 0.82); }
+html[data-theme="night"] .skin-rarity { filter: brightness(1.35) saturate(1.1); }
+html[data-theme="night"] .skin-art {
+  background:
+    radial-gradient(120% 100% at 50% 44%, rgba(120, 162, 228, 0.24), rgba(24, 48, 86, 0.36) 58%, rgba(5, 12, 26, 0.55)),
+    radial-gradient(90% 80% at 50% 120%, var(--tint-soft, rgba(120, 162, 228, 0.18)), transparent 70%);
+  border: 1px solid rgba(160, 200, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.18), inset 0 -12px 22px rgba(0, 0, 0, 0.3);
+}
+html[data-theme="night"] .skin-art::after { opacity: 0.2; }
+html[data-theme="night"] .skin-art img { filter: drop-shadow(0 10px 12px rgba(0, 0, 0, 0.5)); }
+html[data-theme="night"] .skin-chip {
+  background: rgba(12, 26, 48, 0.88);
+  border-color: rgba(160, 200, 255, 0.22);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+}
+html[data-theme="night"] .skin-foot { color: rgba(198, 219, 248, 0.55); }
+html[data-theme="night"] .skin-foot b { color: #eef5ff; }
+html[data-theme="night"] .skin-wear { background: rgba(160, 200, 255, 0.16); color: #eaf2ff; }
+html[data-theme="night"] .skin-tagline { color: rgba(198, 219, 248, 0.48); }
+html[data-theme="night"] .skin-remove {
+  background: rgba(170, 205, 255, 0.16);
+  color: rgba(220, 235, 255, 0.8);
+}
+html[data-theme="night"] .skin-remove:hover { background: rgba(200, 80, 72, 0.9); color: #fff; }
+
+/* ---------- inventory mini cards ---------- */
+html[data-theme="night"] .armory-mini {
+  background: rgba(10, 24, 46, 0.52);
+  border: 1px solid rgba(160, 200, 255, 0.22);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(190, 220, 255, 0.16);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+}
+html[data-theme="night"] .inv-card {
+  background: linear-gradient(150deg, rgba(21, 40, 70, 0.88), rgba(11, 25, 46, 0.7) 62%, rgba(17, 34, 60, 0.84));
+  border: 1px solid rgba(160, 200, 255, 0.2);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(190, 220, 255, 0.16);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .inv-card:hover { box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(200, 225, 255, 0.22); }
+html[data-theme="night"] .inv-card h4 { color: #f0f6ff; }
+html[data-theme="night"] .inv-rarity { filter: brightness(1.35) saturate(1.1); }
+html[data-theme="night"] .inv-qty { color: rgba(198, 219, 248, 0.55); }
+html[data-theme="night"] .inv-art {
+  background: radial-gradient(120% 100% at 50% 40%, rgba(120, 162, 228, 0.26), rgba(24, 48, 86, 0.34) 64%, rgba(5, 12, 26, 0.54));
+  border: 1px solid rgba(160, 200, 255, 0.2);
+}
+html[data-theme="night"] .inv-art img { filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.5)); }
+html[data-theme="night"] .inv-type {
+  background: rgba(160, 200, 255, 0.14);
+  color: rgba(214, 232, 255, 0.78);
+}
+html[data-theme="night"] .case-foot {
+  border-top-color: rgba(170, 205, 255, 0.14);
+  color: rgba(198, 219, 248, 0.5);
+}
+html[data-theme="night"] .armory-empty { color: rgba(214, 230, 252, 0.7); }
+html[data-theme="night"] .armory-empty h3 { color: #f0f6ff; }
+
+/* ---------- dialogs ---------- */
+html[data-theme="night"] .ob-overlay {
+  background: radial-gradient(120% 100% at 50% 40%, rgba(2, 8, 18, 0.62), rgba(1, 4, 10, 0.84)) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+html[data-theme="night"] .dream-shell .ob-dialog,
+html[data-theme="night"] .dream-shell .armory-dialog,
+html[data-theme="night"] .dream-shell .ob-detail-dialog,
+html[data-theme="night"] .dream-shell .ob-customize-dialog,
+html[data-theme="night"] .dream-shell .ob-quantity-dialog,
+html[data-theme="night"] .dream-shell .ob-profiles-dialog {
+  background: linear-gradient(150deg, rgba(17, 34, 60, 0.97), rgba(9, 21, 40, 0.96)) !important;
+  border: 1px solid rgba(160, 200, 255, 0.26) !important;
+  box-shadow: 0 40px 90px rgba(0, 0, 0, 0.66), inset 0 1px 0 rgba(190, 220, 255, 0.2) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .dialog-head {
+  border-bottom-color: rgba(170, 205, 255, 0.16) !important;
+}
+html[data-theme="night"] .dream-shell .ob-kicker,
+html[data-theme="night"] .dream-shell .dialog-kicker { color: rgba(198, 219, 248, 0.58) !important; }
+html[data-theme="night"] .dream-shell .dialog-head h2,
+html[data-theme="night"] .dream-shell .dialog-title { color: #f2f7ff !important; }
+html[data-theme="night"] .dream-shell .dialog-head h2 span { color: #f2f7ff !important; }
+html[data-theme="night"] .dream-shell .dialog-head p { color: rgba(214, 230, 252, 0.72) !important; }
+html[data-theme="night"] .dream-shell .dialog-close {
+  background: rgba(170, 205, 255, 0.14) !important;
+  border-color: rgba(170, 205, 255, 0.3) !important;
+  color: rgba(222, 236, 255, 0.85) !important;
+}
+html[data-theme="night"] .dream-shell .dialog-close:hover { background: #eaf2ff !important; color: #14243c !important; }
+html[data-theme="night"] .dream-shell .ob-search {
+  background: rgba(7, 17, 33, 0.72) !important;
+  border-color: rgba(160, 200, 255, 0.22) !important;
+  color: rgba(198, 219, 248, 0.6) !important;
+}
+html[data-theme="night"] .dream-shell .ob-search > span { color: rgba(198, 219, 248, 0.6) !important; }
+html[data-theme="night"] .dream-shell .ob-search input { color: #eaf2ff !important; }
+html[data-theme="night"] .dream-shell .ob-search input::placeholder { color: rgba(198, 219, 248, 0.42) !important; }
+html[data-theme="night"] .dream-shell .ob-search:focus-within {
+  border-color: rgba(180, 212, 255, 0.5) !important;
+  background: rgba(9, 22, 42, 0.9) !important;
+}
+html[data-theme="night"] .dream-shell .add-category-tabs {
+  border-bottom-color: rgba(170, 205, 255, 0.16) !important;
+}
+html[data-theme="night"] .dream-shell .add-category-tabs button {
+  color: rgba(214, 230, 252, 0.66) !important;
+}
+html[data-theme="night"] .dream-shell .add-category-tabs button.active {
+  border-bottom-color: #eaf2ff !important;
+  color: #f4f8ff !important;
+}
+html[data-theme="night"] .dream-shell .add-category-tabs button small { color: rgba(198, 219, 248, 0.5) !important; }
+html[data-theme="night"] .dream-shell .add-category-tabs button.active small { color: rgba(224, 238, 255, 0.8) !important; }
+html[data-theme="night"] .dream-shell .ob-add-foot {
+  border-top-color: rgba(170, 205, 255, 0.16) !important;
+  color: rgba(198, 219, 248, 0.55) !important;
+}
+html[data-theme="night"] .dream-shell .ob-add-foot .ob-button {
+  background: rgba(130, 170, 230, 0.16) !important;
+  border-color: rgba(170, 205, 255, 0.34) !important;
+  color: #eaf2ff !important;
+  box-shadow: none !important;
+}
+html[data-theme="night"] .dream-shell .dialog-foot {
+  border-top-color: rgba(170, 205, 255, 0.16) !important;
+  color: rgba(198, 219, 248, 0.55) !important;
+  background: transparent !important;
+}
+
+/* catalogue cards and weapon tiles inside the dialog */
+html[data-theme="night"] .dream-shell .ob-dialog .universal-inv-card {
+  background: linear-gradient(150deg, rgba(21, 40, 70, 0.92), rgba(11, 25, 46, 0.78) 62%, rgba(17, 34, 60, 0.88)) !important;
+  border: 1px solid rgba(160, 200, 255, 0.22) !important;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(190, 220, 255, 0.16) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .universal-inv-card:hover {
+  border-color: rgba(190, 220, 255, 0.5) !important;
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(200, 225, 255, 0.2) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .universal-inv-name { color: #f0f6ff !important; }
+html[data-theme="night"] .dream-shell .ob-dialog .universal-inv-preview {
+  background: radial-gradient(120% 100% at 50% 44%, rgba(120, 162, 228, 0.26), rgba(24, 48, 86, 0.36) 60%, rgba(5, 12, 26, 0.55)) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .universal-inv-img {
+  filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.5)) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .universal-inv-type {
+  background: rgba(160, 200, 255, 0.16) !important;
+  color: rgba(220, 236, 255, 0.86) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .catalogue-weapon-card {
+  border-color: rgba(160, 200, 255, 0.2) !important;
+  background: linear-gradient(150deg, rgba(21, 40, 70, 0.86), rgba(11, 25, 46, 0.72)) !important;
+  color: #eaf2ff !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(190, 220, 255, 0.14) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .catalogue-weapon-card:hover {
+  border-color: rgba(190, 220, 255, 0.5) !important;
+  background: linear-gradient(150deg, rgba(28, 52, 90, 0.92), rgba(14, 30, 56, 0.82)) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .catalogue-weapon-card strong { color: #f0f6ff !important; }
+html[data-theme="night"] .dream-shell .ob-dialog .catalogue-weapon-card small { color: rgba(204, 224, 252, 0.68) !important; }
+html[data-theme="night"] .dream-shell .ob-dialog .catalogue-weapon-art {
+  background: radial-gradient(ellipse at center, rgba(120, 162, 228, 0.26) 0%, rgba(12, 24, 44, 0.6) 74%) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .catalogue-breadcrumb { color: rgba(204, 224, 252, 0.66) !important; }
+html[data-theme="night"] .catalogue-state,
+html[data-theme="night"] .catalogue-empty { color: rgba(198, 219, 248, 0.62); }
+
+/* detail / configure dialogs */
+html[data-theme="night"] .dream-shell .ob-dialog .detail-preview {
+  background: rgba(130, 170, 230, 0.1) !important;
+  border-bottom-color: rgba(170, 205, 255, 0.14) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .detail-preview h3 { color: #f2f7ff !important; }
+html[data-theme="night"] .dream-shell .ob-dialog .detail-preview small,
+html[data-theme="night"] .dream-shell .ob-dialog .detail-preview span { color: rgba(204, 224, 252, 0.66) !important; }
+html[data-theme="night"] .dream-shell .ob-dialog .detail-preview-art {
+  background: radial-gradient(120% 100% at 50% 44%, rgba(120, 162, 228, 0.26), rgba(24, 48, 86, 0.36) 60%, rgba(5, 12, 26, 0.55)) !important;
+  border-color: rgba(160, 200, 255, 0.22) !important;
+  box-shadow: inset 0 1px 0 rgba(190, 220, 255, 0.16) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .detail-preview-art img { filter: drop-shadow(0 14px 18px rgba(0, 0, 0, 0.52)); }
+html[data-theme="night"] .dream-shell .ob-fields input,
+html[data-theme="night"] .dream-shell .new-profile input {
+  background: rgba(7, 17, 33, 0.72) !important;
+  border-color: rgba(160, 200, 255, 0.22) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .ob-fields input:focus,
+html[data-theme="night"] .dream-shell .new-profile input:focus {
+  border-color: rgba(180, 212, 255, 0.5) !important;
+  background: rgba(9, 22, 42, 0.92) !important;
+}
+html[data-theme="night"] .dream-shell .ob-fields label,
+html[data-theme="night"] .dream-shell .new-profile label { color: rgba(198, 219, 248, 0.6) !important; }
+html[data-theme="night"] .dream-shell .seed-hint { color: rgba(198, 219, 248, 0.5) !important; }
+html[data-theme="night"] .dream-shell .float-slider-wrap {
+  background: rgba(7, 17, 33, 0.55);
+  border-color: rgba(160, 200, 255, 0.18);
+}
+html[data-theme="night"] .dream-shell .float-slider-value { color: #eaf2ff; }
+html[data-theme="night"] .dream-shell .quantity-item-preview {
+  background: rgba(7, 17, 33, 0.55);
+  border-color: rgba(160, 200, 255, 0.18);
+}
+html[data-theme="night"] .dream-shell .quantity-control button,
+html[data-theme="night"] .dream-shell .quantity-control input {
+  background: rgba(7, 17, 33, 0.72);
+  border-color: rgba(160, 200, 255, 0.24);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .dream-shell .attachment-section,
+html[data-theme="night"] .dream-shell .sticker-slot,
+html[data-theme="night"] .dream-shell .charm-current {
+  background: rgba(7, 17, 33, 0.55);
+  border-color: rgba(160, 200, 255, 0.18);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .dream-shell .sticker-slot.filled { background: rgba(130, 170, 230, 0.16); }
+html[data-theme="night"] .dream-shell .attachment-heading small,
+html[data-theme="night"] .dream-shell .attachment-note,
+html[data-theme="night"] .dream-shell .slot-number,
+html[data-theme="night"] .dream-shell .slot-sticker-copy small { color: rgba(198, 219, 248, 0.55); }
+html[data-theme="night"] .dream-shell .slot-sticker-copy strong { color: #eaf2ff; }
+html[data-theme="night"] .dream-shell .dialog-actions {
+  background: transparent !important;
+  border-top-color: rgba(170, 205, 255, 0.16) !important;
+}
+html[data-theme="night"] .dream-shell .ob-button {
+  background: linear-gradient(160deg, #f4f8ff, #d7e2f3) !important;
+  border-color: #fff !important;
+  color: #14243c !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4), inset 0 1px 0 #fff !important;
+}
+html[data-theme="night"] .dream-shell .ob-button.secondary {
+  background: rgba(130, 170, 230, 0.16) !important;
+  border-color: rgba(170, 205, 255, 0.34) !important;
+  color: #eaf2ff !important;
+  box-shadow: none !important;
+}
+html[data-theme="night"] .dream-shell .btn[disabled],
+html[data-theme="night"] .dream-shell .ob-button:disabled { opacity: 0.45 !important; }
+
+/* profiles inside the dialog */
+html[data-theme="night"] .dream-shell .ob-dialog .profile-row,
+html[data-theme="night"] .dream-shell .profile-row {
+  border: 1px solid rgba(160, 200, 255, 0.18) !important;
+  background: rgba(7, 17, 33, 0.55) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .profile-row:hover {
+  border-color: rgba(180, 212, 255, 0.4) !important;
+  background: rgba(130, 170, 230, 0.16) !important;
+}
+html[data-theme="night"] .dream-shell .ob-dialog .profile-row.current,
+html[data-theme="night"] .dream-shell .ob-dialog .profile-row:has([aria-current="true"]) {
+  border-color: rgba(180, 212, 255, 0.48) !important;
+  background: rgba(130, 170, 230, 0.22) !important;
+}
+html[data-theme="night"] .dream-shell .profile-row.current .profile-radio { border-color: #eaf2ff !important; }
+html[data-theme="night"] .dream-shell .profile-radio i { background: #eaf2ff !important; }
+html[data-theme="night"] .dream-shell .profile-load strong,
+html[data-theme="night"] .dream-shell .profile-meta strong { color: #f0f6ff; }
+html[data-theme="night"] .dream-shell .profile-load small,
+html[data-theme="night"] .dream-shell .profile-meta small { color: rgba(198, 219, 248, 0.55) !important; }
+html[data-theme="night"] .dream-shell .profile-rename-trigger {
+  background: rgba(170, 205, 255, 0.14) !important;
+  border-color: rgba(170, 205, 255, 0.3) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .profile-delete { color: rgba(214, 232, 255, 0.72) !important; }
+html[data-theme="night"] .dream-shell .profile-delete:hover { background: rgba(190, 70, 62, 0.9); color: #fff; }
+
+/* diagnostics */
+html[data-theme="night"] .dream-shell .diagnostic-summary {
+  background: rgba(7, 17, 33, 0.62);
+  border-color: rgba(160, 200, 255, 0.22);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .dream-shell .diagnostic-summary strong { color: #f2f7ff; }
+html[data-theme="night"] .dream-shell .diagnostic-summary small { color: rgba(204, 224, 252, 0.62); }
+html[data-theme="night"] .dream-shell .diagnostic-list > div {
+  border-bottom-color: rgba(170, 205, 255, 0.14);
+  color: #eaf2ff;
+}
+html[data-theme="night"] .dream-shell .diagnostic-list strong { color: #f0f6ff; }
+html[data-theme="night"] .dream-shell .diagnostic-list small { color: rgba(204, 224, 252, 0.62); }
+
+/* catalogue filter sheet */
+html[data-theme="night"] .dream-shell .filter-trigger-btn {
+  background: linear-gradient(160deg, rgba(20, 42, 76, 0.78), rgba(10, 24, 46, 0.6)) !important;
+  border-color: rgba(170, 205, 255, 0.34) !important;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(190, 220, 255, 0.28) !important;
+}
+html[data-theme="night"] .dream-shell .filter-popover {
+  background: linear-gradient(150deg, rgba(17, 34, 60, 0.97), rgba(9, 21, 40, 0.96)) !important;
+  border: 1px solid rgba(160, 200, 255, 0.26) !important;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(190, 220, 255, 0.2) !important;
+  color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .filter-popover,
+html[data-theme="night"] .dream-shell .filter-popover * { color: #eaf2ff !important; }
+html[data-theme="night"] .dream-shell .filter-popover div,
+html[data-theme="night"] .dream-shell .filter-popover span,
+html[data-theme="night"] .dream-shell .filter-popover label { border-color: rgba(170, 205, 255, 0.16) !important; }
+html[data-theme="night"] .dream-shell .filter-popover .option-row:hover { background-color: rgba(130, 170, 230, 0.18) !important; }
+html[data-theme="night"] .dream-shell .filter-popover .option-row > div:first-child { background-color: rgba(170, 205, 255, 0.12) !important; }
+html[data-theme="night"] .dream-shell .filter-popover .option-row > div:first-child[style*="scale"] {
+  background-color: #eaf2ff !important;
+  border-color: #eaf2ff !important;
+}
+html[data-theme="night"] .dream-shell .filter-popover .option-row > div:first-child[style*="scale"] svg { stroke: #14243c !important; }
+html[data-theme="night"] .dream-shell .filter-popover .custom-scroll::-webkit-scrollbar-thumb { background: rgba(170, 205, 255, 0.3) !important; }
+
+/* toasts */
+html[data-theme="night"] .toast,
+html[data-theme="night"] .ob-toast,
+html[data-theme="night"] .ob-notification-stack {
+  background: rgba(10, 24, 46, 0.92);
+  border-color: rgba(160, 200, 255, 0.3);
+  color: #eaf2ff;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(190, 220, 255, 0.22);
+}
+
+/* ---------- night fireflies on Home ---------- */
+.fireflies {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 1.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+html[data-theme="night"] .fireflies.is-on { opacity: 1; }
+.firefly {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--s, 4.5px);
+  height: var(--s, 4.5px);
+  margin: calc(var(--s, 4.5px) / -2) 0 0 calc(var(--s, 4.5px) / -2);
+  border-radius: 50%;
+  background: radial-gradient(circle at 42% 40%, #fff8e2 0%, var(--tone, #ffd36b) 46%, rgba(255, 200, 110, 0) 74%);
+  box-shadow: 0 0 calc(var(--s, 4.5px) * 2.6) calc(var(--s, 4.5px) * 0.85) var(--glow, rgba(255, 198, 88, 0.92)), 0 0 calc(var(--s, 4.5px) * 7) calc(var(--s, 4.5px) * 2.2) var(--glow-far, rgba(255, 168, 62, 0.36));
+  will-change: transform, opacity;
+}
+.firefly::before {
+  content: "";
+  position: absolute;
+  inset: -70%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--halo, rgba(255, 190, 86, 0.46)) 0%, transparent 68%);
+  filter: blur(2px);
+  opacity: 0.8;
+}
+@keyframes firefly-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .firefly { animation: firefly-pulse 5s ease-in-out infinite; animation-delay: var(--delay, 0s); }
+}
+
+/* ---------- small screens ---------- */
+@media (max-width: 720px) {
+  .theme-toggle { left: 14px; bottom: 14px; width: 42px; height: 42px; }
+  .meta-row { left: 14px; right: 14px; width: auto; bottom: 70px; }
+}

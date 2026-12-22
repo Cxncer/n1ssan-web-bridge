@@ -1919,3 +1919,298 @@ select:focus-visible {
 @media (max-width: 820px) {
   .topbar .profile-anchor { display: none; }
 }
+
+/* ============================================================
+   Layout pass — full-width Armory, fixed overview strip, Add dialog
+   ============================================================ */
+
+/* ---------- Armory uses nearly the whole window ---------- */
+.armory-page {
+  --armory-gutter: clamp(14px, 1.6vw, 28px);
+}
+.armory-page .armory-inner {
+  width: 100%;
+  max-width: none;
+  padding: 0 var(--armory-gutter);
+}
+.armory-page > .armory-overview {
+  width: auto;
+  max-width: none;
+  margin: 0 var(--armory-gutter) 18px;
+  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) !important;
+}
+
+/* ---------- Items count strip: one stable bar at every size ---------- */
+.armory-overview .overview-total {
+  grid-column: auto !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 3px;
+  padding: 13px 16px;
+  min-width: 0;
+}
+.armory-overview .overview-total .micro {
+  font-family: var(--sans);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: rgba(28, 46, 34, 0.7);
+}
+.armory-overview .overview-total b {
+  font-family: var(--serif);
+  font-size: 38px;
+  font-weight: 400;
+  line-height: 1;
+}
+.armory-overview .overview-total small {
+  font-family: var(--sans);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: rgba(28, 46, 34, 0.6);
+}
+.armory-overview .overview-grid {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr)) !important;
+  gap: 0 !important;
+  padding: 8px 6px;
+  align-items: center;
+}
+.armory-overview .overview-stat {
+  padding: 4px 3px;
+  min-width: 0;
+  gap: 4px;
+  border-left: 1px solid rgba(32, 48, 42, 0.1) !important;
+}
+.armory-overview .overview-stat:first-child {
+  border-left: 0 !important;
+}
+.armory-overview .overview-stat strong {
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+  color: var(--ink) !important;
+}
+.armory-overview .overview-stat small {
+  font-family: var(--sans);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(32, 48, 42, 0.62) !important;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Portrait window: total on the left, two tidy rows of seven counts */
+@media (max-width: 1100px) {
+  .armory-page > .armory-overview {
+    grid-template-columns: minmax(124px, 150px) minmax(0, 1fr) !important;
+  }
+  .armory-overview .overview-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+    row-gap: 8px;
+    padding: 8px 4px;
+  }
+  .armory-overview .overview-stat:nth-child(5) {
+    border-left: 1px solid rgba(32, 48, 42, 0.1) !important;
+  }
+  .armory-overview .overview-stat:nth-child(7n + 1) {
+    border-left: 0 !important;
+  }
+  .armory-overview .overview-stat {
+    padding: 2px 3px;
+  }
+  .armory-overview .overview-stat strong { font-size: 20px; }
+  .armory-overview .overview-total b { font-size: 32px; }
+  .armory-overview .overview-total { padding: 10px 14px; }
+}
+
+/* ---------- Add to inventory dialog ---------- */
+/* The dialog keeps its full width, the header, tabs, search and footer
+   never shrink, and the grid window is an exact number of rows. */
+.ob-add-with-filter {
+  width: min(840px, calc(100vw - 150px));
+  max-width: 100%;
+}
+.ob-add-with-filter .ob-add-dialog {
+  width: 100% !important;
+  max-height: 92vh !important;
+}
+.dream-shell .ob-add-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: 92vh;
+  --add-rows: 5;
+  --add-card: 100px;
+  --add-gap: 8px;
+}
+.dream-shell .ob-add-dialog > .dialog-head,
+.dream-shell .ob-add-dialog > .add-category-tabs,
+.dream-shell .ob-add-dialog > .ob-search-anchor,
+.dream-shell .ob-add-dialog > .ob-add-foot {
+  flex: 0 0 auto;
+}
+.dream-shell .ob-add-dialog .ob-add-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  height: calc(var(--add-rows) * var(--add-card) + (var(--add-rows) - 1) * var(--add-gap) + 16px);
+  overflow: hidden;
+}
+.dream-shell .ob-add-dialog .catalogue-weapon-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  max-height: none;
+  overflow-y: auto;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: var(--add-gap);
+  padding: 4px 20px 12px;
+}
+.dream-shell .ob-add-dialog .catalogue-weapon-card {
+  min-height: 0;
+  height: var(--add-card);
+  padding: 7px 8px 8px;
+  justify-content: flex-start;
+  gap: 4px;
+}
+.dream-shell .ob-add-dialog .catalogue-weapon-art {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+.dream-shell .ob-add-dialog .ob-add-skin-grid {
+  flex: 0 0 auto;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: var(--add-gap);
+  padding: 4px 20px 12px;
+  max-height: none;
+  overflow: visible;
+  justify-items: stretch;
+}
+.dream-shell .ob-add-dialog .ob-add-skin-grid .universal-inv-card {
+  width: 100%;
+  max-width: none;
+  height: var(--add-card) !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  padding: 5px !important;
+}
+.dream-shell .ob-add-dialog .universal-inv-card-inner {
+  padding: 6px 7px 4px !important;
+}
+.dream-shell .ob-add-dialog .universal-inv-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  margin: 2px 0 0;
+}
+.dream-shell .ob-add-dialog .universal-inv-name {
+  font-size: 10.5px !important;
+}
+.dream-shell .ob-add-dialog .universal-inv-rarity {
+  font-size: 7.5px !important;
+}
+.dream-shell .ob-add-dialog .universal-inv-type {
+  font-family: var(--sans) !important;
+  font-size: 8.5px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.02em !important;
+  text-transform: uppercase;
+  color: rgba(32, 48, 42, 0.74) !important;
+  background: rgba(32, 48, 42, 0.09) !important;
+}
+
+/* Category tabs and card labels: bolder, larger sans text. The tab row
+   wraps instead of scrolling so every category is always visible. */
+.dream-shell .add-category-tabs {
+  flex-wrap: wrap !important;
+  overflow-x: visible !important;
+  row-gap: 2px !important;
+  column-gap: 4px !important;
+  padding: 8px 18px 0 !important;
+}
+.dream-shell .add-category-tabs button {
+  font-family: var(--sans) !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.015em !important;
+  text-transform: none !important;
+  color: rgba(32, 48, 42, 0.68) !important;
+  padding: 6px 9px 8px !important;
+  white-space: nowrap;
+}
+.dream-shell .add-category-tabs button.active {
+  color: var(--ink) !important;
+  border-bottom-color: var(--ink) !important;
+}
+.dream-shell .add-category-tabs button small {
+  font-family: var(--sans) !important;
+  font-size: 9.5px !important;
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+  color: rgba(32, 48, 42, 0.46) !important;
+}
+.dream-shell .add-category-tabs button.active small {
+  color: rgba(32, 48, 42, 0.64) !important;
+}
+.dream-shell .catalogue-weapon-card small {
+  font-family: var(--sans) !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em !important;
+  text-transform: none !important;
+  color: rgba(32, 48, 42, 0.68) !important;
+}
+.dream-shell .catalogue-weapon-card strong {
+  font-size: 12.5px !important;
+}
+.dream-shell .ob-add-dialog .ob-add-foot {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  padding: 10px 22px;
+}
+.dream-shell .ob-add-dialog .ob-add-foot > span {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+/* Tall wide window: six rows */
+@media (min-width: 1280px) and (min-height: 1040px) {
+  .dream-shell .ob-add-dialog {
+    --add-rows: 6;
+  }
+}
+/* Portrait or short window: fixed four rows and tighter dialog chrome */
+@media (max-width: 1100px), (max-height: 880px) {
+  .dream-shell .ob-add-dialog {
+    --add-rows: 4;
+  }
+  .dream-shell .ob-add-dialog .dialog-head {
+    padding: 12px 18px 8px !important;
+  }
+  .dream-shell .ob-add-dialog .dialog-head h2 {
+    font-size: 24px !important;
+  }
+  .dream-shell .ob-add-dialog .add-category-tabs {
+    padding: 6px 16px 0 !important;
+  }
+  .dream-shell .ob-add-dialog .dialog-search-anchor {
+    margin: 8px 18px !important;
+  }
+  .dream-shell .ob-add-dialog .ob-search {
+    height: 36px !important;
+  }
+  .dream-shell .ob-add-dialog .ob-add-foot {
+    padding: 7px 18px !important;
+  }
+  .dream-shell .ob-add-dialog .catalogue-weapon-grid,
+  .dream-shell .ob-add-dialog .ob-add-skin-grid {
+    padding: 4px 18px 10px;
+  }
+}

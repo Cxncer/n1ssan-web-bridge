@@ -28,6 +28,7 @@ import { ExtraFeaCard } from './components/ExtraFeaCard'
 import AddToInventoryDialog from './components/AddToInventoryDialog'
 import AddtoInvSkinCard from './components/AddtoInvSkinCard'
 import { DreamScene } from './components/DreamScene'
+import { Fireflies } from './components/Fireflies'
 import { ProfileCard } from './components/ProfileCard'
 import { containerCatalogueRows } from '../containers'
 import {
@@ -943,7 +944,10 @@ export default function ObsidianApp() {
         : <button className="btn btn-solid btn-small" onClick={() => { writeBlockedRef.current = false; setArmorySaveError(null); persistSnapshot(profiles, activeId) }}>Retry save</button>}
     </div>}
 
-    {page === 'home' && <DreamScene />}
+    {page === 'home' && <>
+      <DreamScene />
+      <Fireflies active />
+    </>}
 
     {page === 'rada' ? <main className="rada-page"><RadaPanel /></main>
     : page === 'home' ? <main className="home-page panel-home">

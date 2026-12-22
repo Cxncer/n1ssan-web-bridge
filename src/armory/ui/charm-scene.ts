@@ -203,6 +203,13 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
   sparkle.position.set(0.4, 0.6, 4)
   scene.add(sparkle)
 
+  /* moon key light: sits upper-left, like the moon in the night sky. It only
+     wakes up at night and throws a cool reflection on the upper part of the
+     M4A4 instead of lighting the whole gun. */
+  const moon = new THREE.DirectionalLight(0xd4e4ff, 0)
+  moon.position.set(-4.6, 6.4, 5.4)
+  scene.add(moon)
+
   /* ---------- stage groups ---------- */
   const root = new THREE.Group()
   const breeze = new THREE.Group()
@@ -220,6 +227,8 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
   const anchorPx = { x: 0, y: 0 }
   const pickables: any[] = []
   let silverMat: any = null
+  let charmMatRef: any = null
+  let gunMat: any = null
   let mountRing: any = null
   let hoverAmount = 0
   let hoverTarget = 0
@@ -277,6 +286,8 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
       envMap,
       envMapIntensity: 0.55,
     })
+
+    charmMatRef = charmMat
 
     fbx.traverse((child: any) => {
       if (!child.isMesh) return
@@ -406,6 +417,7 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
       side: THREE.DoubleSide,
     })
     mat.toneMapped = false
+    gunMat = mat
 
     const mesh = new THREE.Mesh(geo, mat)
     mesh.position.sub(c)
@@ -608,6 +620,83 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
   const onOrientation = () => { window.setTimeout(layout, 80) }
   window.addEventListener('orientationchange', onOrientation)
 
+  /* ---------- day / night light rig ----------
+     Day follows the high sun in the backdrop. At night the moon sits
+     upper-left, so the key light turns cool blue and the moon light adds a
+     soft reflection on the upper part of the M4A4. */
+  const rigs = {
+    day: {
+      hemiSky: 0xd8e8f6, hemiGround: 0x4f6a3a, hemi: 0.24,
+      sunColor: 0xfff1db, sun: 1.28, sunPos: [-5.6, 7.4, 6.2],
+      rimColor: 0xcde2ff, rim: 0.34, rimPos: [3.6, 2.4, -6.4],
+      bounceColor: 0xc8dc94, bounce: 0.12, bouncePos: [1.2, -5.4, 2.6],
+      sparkleColor: 0xfff4e8, sparkle: 0.2, sparklePos: [0.4, 0.6, 4],
+      moon: 0,
+      exposure: 0.95, glow: 0xffffff,
+      gunEmissive: 0.33, gunEnv: 0.14, gunRoughness: 0.62, gunMetalness: 0.06,
+      charmEnv: 0.55, silverEnv: 0.95,
+    },
+    night: {
+      hemiSky: 0x9cb8e8, hemiGround: 0x1c2a40, hemi: 0.28,
+      sunColor: 0xbfd4ff, sun: 0.55, sunPos: [-5.2, 7.8, 5.6],
+      rimColor: 0x7fa8ff, rim: 0.46, rimPos: [3.6, 2.4, -6.4],
+      bounceColor: 0x3a6078, bounce: 0.14, bouncePos: [1.2, -5.4, 2.6],
+      sparkleColor: 0xcfe2ff, sparkle: 0.11, sparklePos: [0.4, 0.6, 4],
+      moon: 1.6,
+      exposure: 0.82, glow: 0xdbe8ff,
+      gunEmissive: 0.16, gunEnv: 0.3, gunRoughness: 0.3, gunMetalness: 0.26,
+      charmEnv: 0.22, silverEnv: 0.5,
+    },
+  }
+  const isNightTheme = () => document.documentElement.getAttribute('data-theme') === 'night'
+  // 0 = day rig, 1 = night rig. The mix eases toward the target each frame,
+  // so a theme switch drifts the lights and gun reflection over instead of snapping.
+  const tmpColor = new THREE.Color()
+  let themeMix = isNightTheme() ? 1 : 0
+  let themeTarget = themeMix
+  const lerpColor = (target: any, a: number, b: number, t: number) => { target.setHex(a).lerp(tmpColor.setHex(b), t) }
+  const lerpNum = (a: number, b: number, t: number) => a + (b - a) * t
+  const lerpPos = (light: any, a: number[], b: number[], t: number) => {
+    light.position.set(lerpNum(a[0], b[0], t), lerpNum(a[1], b[1], t), lerpNum(a[2], b[2], t))
+  }
+  function applyMix(t: number) {
+    const d = rigs.day
+    const n = rigs.night
+    lerpColor(hemi.color, d.hemiSky, n.hemiSky, t)
+    lerpColor(hemi.groundColor, d.hemiGround, n.hemiGround, t)
+    hemi.intensity = lerpNum(d.hemi, n.hemi, t)
+    lerpColor(sun.color, d.sunColor, n.sunColor, t)
+    sun.intensity = lerpNum(d.sun, n.sun, t)
+    lerpPos(sun, d.sunPos, n.sunPos, t)
+    lerpColor(rim.color, d.rimColor, n.rimColor, t)
+    rim.intensity = lerpNum(d.rim, n.rim, t)
+    lerpPos(rim, d.rimPos, n.rimPos, t)
+    lerpColor(bounce.color, d.bounceColor, n.bounceColor, t)
+    bounce.intensity = lerpNum(d.bounce, n.bounce, t)
+    lerpPos(bounce, d.bouncePos, n.bouncePos, t)
+    lerpColor(sparkle.color, d.sparkleColor, n.sparkleColor, t)
+    sparkle.intensity = lerpNum(d.sparkle, n.sparkle, t)
+    lerpPos(sparkle, d.sparklePos, n.sparklePos, t)
+    moon.intensity = lerpNum(d.moon, n.moon, t)
+    renderer.toneMappingExposure = lerpNum(d.exposure, n.exposure, t)
+    lerpColor(glowMat.color, d.glow, n.glow, t)
+    if (gunMat) {
+      gunMat.emissiveIntensity = lerpNum(d.gunEmissive, n.gunEmissive, t)
+      gunMat.envMapIntensity = lerpNum(d.gunEnv, n.gunEnv, t)
+      gunMat.roughness = lerpNum(d.gunRoughness, n.gunRoughness, t)
+      gunMat.metalness = lerpNum(d.gunMetalness, n.gunMetalness, t)
+    }
+    if (charmMatRef) charmMatRef.envMapIntensity = lerpNum(d.charmEnv, n.charmEnv, t)
+    if (silverMat) silverMat.envMapIntensity = lerpNum(d.silverEnv, n.silverEnv, t)
+  }
+  const onTheme = (event: Event) => {
+    const detail = (event as CustomEvent).detail as { theme?: string } | undefined
+    themeTarget = detail && detail.theme === 'night' ? 1 : 0
+  }
+  window.addEventListener('n1ssan:theme', onTheme)
+  const themeObserver = new MutationObserver(() => { themeTarget = isNightTheme() ? 1 : 0 })
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+
   /* ---------- animation loop ---------- */
   let raf = 0
   let last = performance.now()
@@ -620,6 +709,11 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
     raf = requestAnimationFrame(animate)
     const dt = Math.min((now - last) / 1000, 0.05)
     last = now
+    if (themeMix !== themeTarget) {
+      themeMix += (themeTarget - themeMix) * Math.min(1, dt * 2.6)
+      if (Math.abs(themeTarget - themeMix) < 0.002) themeMix = themeTarget
+      applyMix(themeMix)
+    }
     if (document.body.classList.contains('armory-mode')) return
     elapsed += dt
 
@@ -670,10 +764,13 @@ function startScene(mount: HTMLElement, options: CharmSceneOptions): () => void 
 
   buildGun()
   buildCharm()
+  applyMix(themeMix)
   raf = requestAnimationFrame(animate)
 
   return () => {
     cancelAnimationFrame(raf)
+    window.removeEventListener('n1ssan:theme', onTheme)
+    themeObserver.disconnect()
     window.removeEventListener('pointerdown', onDown)
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)

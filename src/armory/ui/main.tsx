@@ -7,9 +7,15 @@ import ObsidianApp from './ObsidianApp'
 import '../../shared/prototype.css'
 import '../../shared/prototype-armory.css'
 import '../../shared/dream.css'
+import '../../shared/night.css'
 import { selectRuntimeMode } from '../../shared/runtime-mode'
+import { initThemeToggle } from '../../shared/theme'
 
 void selectRuntimeMode('armory')
+
+// Day / night button at the bottom-left corner. The stored theme is applied
+// by the theme module at import time, before the first paint.
+initThemeToggle()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
