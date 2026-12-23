@@ -1,7 +1,8 @@
 // n1ssan Bridge / control actions
-// Re-inject the native runtime, restart the Bridge, or restart CS2 and inject
-// again. These back the buttons in the Armory Diagnostics panel. Nothing here
-// runs without an explicit request from the UI.
+// Re-inject the native runtime, restart the Bridge, or restart CS2 through
+// Steam and inject again once the game is ready. These back the buttons in the
+// Armory Diagnostics panel. Nothing here runs without an explicit request from
+// the UI.
 
 import { spawn, execFile } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -123,6 +124,51 @@ export function scheduleBridgeRestart(): void {
   helper.unref()
 }
 
+export function buildGameRestartScript(root: string, scriptPath: string): string {
+  const injector = path.join(root, 'injector', 'n1ssan-injector.exe')
+  const dll = path.join(root, 'dll', 'n1ssan-dll.dll')
+
+  const lines = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    '$logDirectory = Join-Path $env:LOCALAPPDATA "n1ssan\\logs"',
+    'New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null',
+    '$logPath = Join-Path $logDirectory "game-restart.log"',
+    '"$(Get-Date -Format o) Restart requested: closing CS2 and starting it through Steam" | Out-File -LiteralPath $logPath -Encoding utf8',
+    'Stop-Process -Name cs2 -Force -ErrorAction SilentlyContinue',
+    '$deadline = (Get-Date).AddSeconds(20)',
+    'while ((Get-Process -Name cs2 -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }',
+    '$steam = $null',
+    '$steamRoot = $null',
+    "try { $steamRoot = (Get-ItemProperty -Path 'HKCU:\\Software\\Valve\\Steam' -Name SteamPath -ErrorAction Stop).SteamPath } catch { }",
+    "if (-not $steamRoot) { try { $steamRoot = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\WOW6432Node\\Valve\\Steam' -Name InstallPath -ErrorAction Stop).InstallPath } catch { } }",
+    'if ($steamRoot) {',
+    '  $candidate = Join-Path $steamRoot "steam.exe"',
+    '  if (Test-Path -LiteralPath $candidate) { $steam = $candidate }',
+    '}',
+    'if ($steam) {',
+    "  Start-Process -FilePath $steam -ArgumentList '-applaunch 730 -allow_third_party_software'",
+    '  "$(Get-Date -Format o) Started Steam app 730 with -allow_third_party_software" | Out-File -LiteralPath $logPath -Append -Encoding utf8',
+    '} else {',
+    "  Start-Process 'steam://rungameid/730//-allow_third_party_software'",
+    '  "$(Get-Date -Format o) Started Steam URL steam://rungameid/730//-allow_third_party_software" | Out-File -LiteralPath $logPath -Append -Encoding utf8',
+    '}',
+    '$deadline = (Get-Date).AddMinutes(5)',
+    'while (-not (Get-Process -Name cs2 -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }',
+    'if (-not (Get-Process -Name cs2 -ErrorAction SilentlyContinue)) {',
+    '  "$(Get-Date -Format o) CS2 did not start within 5 minutes" | Out-File -LiteralPath $logPath -Append -Encoding utf8',
+    `  Remove-Item -LiteralPath ${psQuote(scriptPath)} -Force -ErrorAction SilentlyContinue`,
+    '  exit 1',
+    '}',
+    '"$(Get-Date -Format o) CS2 process found; injector waits for the game window and home screen" | Out-File -LiteralPath $logPath -Append -Encoding utf8',
+    `& ${psQuote(injector)} --dll ${psQuote(dll)} --wait 300 --quiet *>> $logPath`,
+    '$injectorCode = $LASTEXITCODE',
+    '"$(Get-Date -Format o) Injector finished with exit code $injectorCode" | Out-File -LiteralPath $logPath -Append -Encoding utf8',
+    `Remove-Item -LiteralPath ${psQuote(scriptPath)} -Force -ErrorAction SilentlyContinue`,
+  ]
+
+  return lines.join('\r\n')
+}
+
 export async function scheduleGameRestart(): Promise<string> {
   const root = resolveInstallRoot()
   if (!root) {
@@ -134,25 +180,8 @@ export async function scheduleGameRestart(): Promise<string> {
     throw new ControlError('E_GAME_NOT_FOUND', 'Counter-Strike 2 is not running. Start it first.')
   }
 
-  const injector = path.join(root, 'injector', 'n1ssan-injector.exe')
-  const dll = path.join(root, 'dll', 'n1ssan-dll.dll')
   const scriptPath = path.join(os.tmpdir(), `n1ssan-game-restart-${Date.now()}.ps1`)
-
-  const lines = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `$game = Get-Process -Name cs2 -ErrorAction SilentlyContinue | Select-Object -First 1`,
-    'if (-not $game) { exit 1 }',
-    '$exe = $game.Path',
-    'if (-not $exe) { $exe = (Get-CimInstance Win32_Process -Filter "Name = \'cs2.exe\'" | Select-Object -First 1 -ExpandProperty ExecutablePath) }',
-    'if (-not $exe) { exit 1 }',
-    'Stop-Process -Name cs2 -Force -ErrorAction SilentlyContinue',
-    'Start-Sleep -Seconds 3',
-    `Start-Process -FilePath $exe -ArgumentList '-allow_third_party_software'`,
-    'Start-Sleep -Seconds 2',
-    `& ${psQuote(injector)} --dll ${psQuote(dll)} --wait 300 --quiet | Out-Null`,
-    `Remove-Item -LiteralPath ${psQuote(scriptPath)} -Force -ErrorAction SilentlyContinue`,
-  ]
-  writeFileSync(scriptPath, lines.join('\r\n'), 'utf8')
+  writeFileSync(scriptPath, buildGameRestartScript(root, scriptPath), 'utf8')
 
   const helper = spawn('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -160,5 +189,5 @@ export async function scheduleGameRestart(): Promise<string> {
   ], { detached: true, stdio: 'ignore', windowsHide: true })
   helper.unref()
 
-  return 'Restarting CS2 and injecting n1ssan again. This takes about a minute.'
+  return 'Restarting CS2 through Steam with -allow_third_party_software. n1ssan injects when the game is ready.'
 }

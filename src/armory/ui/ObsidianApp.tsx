@@ -249,7 +249,7 @@ export default function ObsidianApp() {
   }
 
   const runControl = async (action: 'reinject' | 'restart-bridge' | 'restart-game', label: string) => {
-    if (action === 'restart-game' && !window.confirm('Restart Counter-Strike 2 and inject n1ssan again? The current match will close.')) return
+    if (action === 'restart-game' && !window.confirm('Restart Counter-Strike 2 through Steam and inject n1ssan again? The current match will close.')) return
     setControlBusy(action)
     setControlMessage(label + '…')
     try {
