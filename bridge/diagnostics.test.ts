@@ -160,9 +160,11 @@ test('status directories mirror the DLL and launcher lookup order', () => {
     'C:\\Temp',
     'C:\\Users\\test',
   )
+  // path.join uses the platform separator, so build the expected values the
+  // same way: the test must pass on the Linux CI runner as well as on Windows.
   assert.deepEqual(directories, [
-    'C:\\Users\\test\\AppData\\Local\\n1ssan\\status',
-    'C:\\Temp\\n1ssan\\status',
+    path.join('C:\\Users\\test\\AppData\\Local', 'n1ssan', 'status'),
+    path.join('C:\\Temp', 'n1ssan', 'status'),
   ])
 })
 
