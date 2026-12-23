@@ -33,6 +33,8 @@ import {
 import type { CatalogueSourceRecord } from '../src/armory/catalogue-identity.ts'
 import { buildDiagnostics, readArmoryStatus, readInjectorOutcome, readLatestDllStatus, STATUS_PROTOCOL, worstCondition } from './diagnostics.ts'
 import type { DiagnosticCondition } from './diagnostics.ts'
+import { readOnlineStatus } from './online.ts'
+import { ControlError, reinjectRuntime, scheduleBridgeRestart, scheduleGameRestart } from './control.ts'
 import { defaultEnvFilePath, loadEnvFile } from './env-file.ts'
 import {
   AdminCredentials,
@@ -1360,6 +1362,48 @@ app.get('/diagnostics', async (_req: Request, res: Response) => {
   })
   res.setHeader('Cache-Control', 'no-store')
   res.json(document)
+})
+
+app.get('/online/players', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ data: readOnlineStatus() })
+})
+
+function controlFailure(res: Response, error: unknown): void {
+  if (error instanceof ControlError) {
+    res.status(409).json({ ok: false, code: error.code, error: error.message })
+    return
+  }
+  console.error('Control action failed:', error)
+  res.status(500).json({ ok: false, code: 'E_CONTROL_FAILED', error: 'The control action failed.' })
+}
+
+app.post('/control/reinject', async (_req: Request, res: Response) => {
+  try {
+    const message = await reinjectRuntime()
+    res.status(200).json({ ok: true, message })
+  } catch (error) {
+    controlFailure(res, error)
+  }
+})
+
+app.post('/control/restart-bridge', (_req: Request, res: Response) => {
+  try {
+    scheduleBridgeRestart()
+    res.status(202).json({ ok: true, message: 'Restarting the Bridge. Reconnecting…' })
+    setTimeout(() => process.exit(0), 350)
+  } catch (error) {
+    controlFailure(res, error)
+  }
+})
+
+app.post('/control/restart-game', async (_req: Request, res: Response) => {
+  try {
+    const message = await scheduleGameRestart()
+    res.status(202).json({ ok: true, message })
+  } catch (error) {
+    controlFailure(res, error)
+  }
 })
 
 app.get('/health', async (_req: Request, res: Response) => {

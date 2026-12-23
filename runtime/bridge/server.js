@@ -1,10 +1,10 @@
 // bridge/server.ts
 import express from "express";
 import { copyFile as copyFile5, readFile as readFile6, writeFile as writeFile5, rename as rename5, mkdir as mkdir4 } from "node:fs/promises";
-import { readdirSync as readdirSync3, readFileSync as readFileSync4 } from "node:fs";
+import { readdirSync as readdirSync4, readFileSync as readFileSync5 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
-import path7 from "node:path";
-import os3 from "node:os";
+import path9 from "node:path";
+import os4 from "node:os";
 
 // bridge/config-migration.ts
 import { copyFile, readFile, mkdir, rm, rmdir, access, readdir, stat } from "node:fs/promises";
@@ -852,13 +852,13 @@ var AttachmentsSync = class {
    * same skin continues from the count it stopped at.
    */
   async pollKills() {
-    const path8 = this.options.killsPath;
-    if (!path8 || this.runningKills) return 0;
+    const path10 = this.options.killsPath;
+    if (!path10 || this.runningKills) return 0;
     this.runningKills = true;
     try {
       let parsed;
       try {
-        parsed = JSON.parse(await readFile4(path8, "utf8"));
+        parsed = JSON.parse(await readFile4(path10, "utf8"));
       } catch {
         return 0;
       }
@@ -44062,9 +44062,230 @@ function equipmentSource(coverage, nowMs = Date.now()) {
   };
 }
 
-// bridge/env-file.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+// bridge/online.ts
+import { readFileSync as readFileSync2, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
 import path5 from "node:path";
+function readCount2(value) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : 0;
+}
+function parseOnlineStatus(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const document = parsed;
+  if (readCount2(document.protocol) !== 1) return null;
+  if (!Array.isArray(document.peers)) return null;
+  const peers = [];
+  for (const entry of document.peers) {
+    if (!entry || typeof entry !== "object") continue;
+    const peer = entry;
+    const steamId = typeof peer.steamId === "string" ? peer.steamId : "";
+    if (!steamId) continue;
+    peers.push({
+      steamId,
+      name: typeof peer.name === "string" ? peer.name : "",
+      answered: peer.answered === true,
+      skins: Math.max(0, readCount2(peer.skins)),
+      knife: peer.knife === true,
+      gloves: peer.gloves === true,
+      agent: peer.agent === true,
+      secondsAgo: readCount2(peer.secondsAgo)
+    });
+  }
+  return {
+    protocol: 1,
+    generatedAt: typeof document.generatedAt === "string" ? document.generatedAt : (/* @__PURE__ */ new Date(0)).toISOString(),
+    processId: readCount2(document.processId),
+    enabled: document.enabled !== false,
+    status: typeof document.status === "string" ? document.status : "",
+    peers
+  };
+}
+function readOnlineStatus(directories = statusDirectories()) {
+  let newest = null;
+  for (const directory of directories) {
+    let entries;
+    try {
+      entries = readdirSync2(directory).filter((name) => /^online-\d+\.json$/.test(name));
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const file = path5.join(directory, entry);
+      try {
+        const mtime = statSync2(file).mtimeMs;
+        if (newest && mtime <= newest.mtime) continue;
+        const document = parseOnlineStatus(readFileSync2(file, "utf8"));
+        if (document) newest = { document, mtime };
+      } catch {
+      }
+    }
+  }
+  return newest?.document ?? null;
+}
+
+// bridge/control.ts
+import { spawn, execFile } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import os2 from "node:os";
+import path6 from "node:path";
+var ControlError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+function run(file, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(file, args, {
+      windowsHide: true,
+      timeout: timeoutMs,
+      maxBuffer: 256 * 1024
+    }, (error, stdout, stderr) => {
+      const code = error && typeof error.code === "number" ? error.code : error ? 1 : 0;
+      resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+  });
+}
+function psQuote(value) {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+function argQuote(value) {
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+function resolveInstallRoot() {
+  const starts = [process.cwd(), path6.dirname(path6.resolve(process.argv[1] ?? ""))];
+  for (const start2 of starts) {
+    let current = path6.resolve(start2);
+    for (let depth = 0; depth < 8; depth++) {
+      if (existsSync(path6.join(current, "injector", "n1ssan-injector.exe")) && existsSync(path6.join(current, "dll", "n1ssan-dll.dll"))) {
+        return current;
+      }
+      const parent = path6.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  return null;
+}
+async function findCs2Pid() {
+  const script = [
+    "$p = Get-Process -Name cs2 -ErrorAction SilentlyContinue",
+    "if ($p) { ($p | Sort-Object StartTime -Descending | Select-Object -First 1).Id }"
+  ].join("; ");
+  const result = await run("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    script
+  ], 1e4);
+  const pid = Number(result.stdout.trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : 0;
+}
+async function reinjectRuntime() {
+  const root = resolveInstallRoot();
+  if (!root) {
+    throw new ControlError("E_CONTROL_LAYOUT", "The packaged n1ssan folder was not found next to the Bridge.");
+  }
+  const pid = await findCs2Pid();
+  if (!pid) {
+    throw new ControlError("E_GAME_NOT_FOUND", "Counter-Strike 2 is not running. Start it first.");
+  }
+  const injector = path6.join(root, "injector", "n1ssan-injector.exe");
+  const dll = path6.join(root, "dll", "n1ssan-dll.dll");
+  const result = await run(injector, [
+    "--pid",
+    String(pid),
+    "--dll",
+    dll,
+    "--wait",
+    "0",
+    "--quiet"
+  ], 18e4);
+  const output = `${result.stdout}
+${result.stderr}`;
+  if (result.code === 0) {
+    if (/status=already-loaded/i.test(output) || /already loaded/i.test(output)) {
+      return "The runtime is already loaded in CS2. Use Restart CS2 to load it fresh.";
+    }
+    return `Runtime injected into CS2 (PID ${pid}).`;
+  }
+  const reason = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(-2).join(" \xB7 ");
+  throw new ControlError("E_REINJECT_FAILED", reason || `The injector exited with code ${result.code}.`);
+}
+function scheduleBridgeRestart() {
+  const args = [...process.execArgv, ...process.argv.slice(1)];
+  const scriptPath = path6.join(os2.tmpdir(), `n1ssan-bridge-restart-${process.pid}.ps1`);
+  const lines = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 200 }`,
+    `$env:N1SSAN_WEB_DIST = ${psQuote(process.env.N1SSAN_WEB_DIST ?? "")}`,
+    `$argList = @(${args.map((arg) => psQuote(argQuote(arg))).join(", ")})`,
+    `Start-Process -FilePath ${psQuote(process.execPath)} -ArgumentList $argList -WorkingDirectory ${psQuote(process.cwd())} -WindowStyle Hidden`,
+    `Remove-Item -LiteralPath ${psQuote(scriptPath)} -Force -ErrorAction SilentlyContinue`
+  ];
+  writeFileSync(scriptPath, lines.join("\r\n"), "utf8");
+  const helper = spawn("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-WindowStyle",
+    "Hidden",
+    "-File",
+    scriptPath
+  ], { detached: true, stdio: "ignore", windowsHide: true });
+  helper.unref();
+}
+async function scheduleGameRestart() {
+  const root = resolveInstallRoot();
+  if (!root) {
+    throw new ControlError("E_CONTROL_LAYOUT", "The packaged n1ssan folder was not found next to the Bridge.");
+  }
+  const pid = await findCs2Pid();
+  if (!pid) {
+    throw new ControlError("E_GAME_NOT_FOUND", "Counter-Strike 2 is not running. Start it first.");
+  }
+  const injector = path6.join(root, "injector", "n1ssan-injector.exe");
+  const dll = path6.join(root, "dll", "n1ssan-dll.dll");
+  const scriptPath = path6.join(os2.tmpdir(), `n1ssan-game-restart-${Date.now()}.ps1`);
+  const lines = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$game = Get-Process -Name cs2 -ErrorAction SilentlyContinue | Select-Object -First 1`,
+    "if (-not $game) { exit 1 }",
+    "$exe = $game.Path",
+    `if (-not $exe) { $exe = (Get-CimInstance Win32_Process -Filter "Name = 'cs2.exe'" | Select-Object -First 1 -ExpandProperty ExecutablePath) }`,
+    "if (-not $exe) { exit 1 }",
+    "Stop-Process -Name cs2 -Force -ErrorAction SilentlyContinue",
+    "Start-Sleep -Seconds 3",
+    `Start-Process -FilePath $exe -ArgumentList '-allow_third_party_software'`,
+    "Start-Sleep -Seconds 2",
+    `& ${psQuote(injector)} --dll ${psQuote(dll)} --wait 300 --quiet | Out-Null`,
+    `Remove-Item -LiteralPath ${psQuote(scriptPath)} -Force -ErrorAction SilentlyContinue`
+  ];
+  writeFileSync(scriptPath, lines.join("\r\n"), "utf8");
+  const helper = spawn("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-WindowStyle",
+    "Hidden",
+    "-File",
+    scriptPath
+  ], { detached: true, stdio: "ignore", windowsHide: true });
+  helper.unref();
+  return "Restarting CS2 and injecting n1ssan again. This takes about a minute.";
+}
+
+// bridge/env-file.ts
+import { readFileSync as readFileSync3 } from "node:fs";
+import path7 from "node:path";
 function parseEnvLines(body) {
   const values = {};
   for (const rawLine of body.split(/\r?\n/)) {
@@ -44089,7 +44310,7 @@ function parseEnvLines(body) {
 function loadEnvFile(filePath) {
   let body;
   try {
-    body = readFileSync2(filePath, "utf8");
+    body = readFileSync3(filePath, "utf8");
   } catch {
     return null;
   }
@@ -44104,7 +44325,7 @@ function loadEnvFile(filePath) {
   return { path: filePath, keys };
 }
 function defaultEnvFilePath() {
-  return path5.resolve(process.env.N1SSAN_ENV_FILE ?? path5.join(process.cwd(), ".env"));
+  return path7.resolve(process.env.N1SSAN_ENV_FILE ?? path7.join(process.cwd(), ".env"));
 }
 
 // bridge/radar-auth.ts
@@ -44342,9 +44563,9 @@ var RADAR_DENIED_MESSAGE = "Invalid administrator credentials";
 var RADAR_LOCKED_MESSAGE = "Too many login attempts for this account";
 
 // bridge/radar-feed.ts
-import { readdirSync as readdirSync2, readFileSync as readFileSync3 } from "node:fs";
-import os2 from "node:os";
-import path6 from "node:path";
+import { readdirSync as readdirSync3, readFileSync as readFileSync4 } from "node:fs";
+import os3 from "node:os";
+import path8 from "node:path";
 var RADAR_SCHEMA_VERSION = 1;
 var RADAR_STALE_MS = 3e3;
 var RADAR_STATUS_STALE_MS = 5e3;
@@ -44486,11 +44707,11 @@ function feedHealth(snapshot, now, lastRejection) {
     playerCount: snapshot.players.length
   };
 }
-function radarStateDirectories(env = process.env, tempDirectory = os2.tmpdir(), homeDirectory = os2.homedir()) {
-  const local = env.LOCALAPPDATA ?? path6.join(homeDirectory, "AppData", "Local");
+function radarStateDirectories(env = process.env, tempDirectory = os3.tmpdir(), homeDirectory = os3.homedir()) {
+  const local = env.LOCALAPPDATA ?? path8.join(homeDirectory, "AppData", "Local");
   return [
-    path6.join(local, "n1ssan", "radar"),
-    path6.join(tempDirectory, "n1ssan", "radar")
+    path8.join(local, "n1ssan", "radar"),
+    path8.join(tempDirectory, "n1ssan", "radar")
   ];
 }
 function readLatestRadarSnapshot(directories = radarStateDirectories()) {
@@ -44500,7 +44721,7 @@ function readLatestRadarSnapshot(directories = radarStateDirectories()) {
   for (const directory of directories) {
     let entries;
     try {
-      entries = readdirSync2(directory);
+      entries = readdirSync3(directory);
     } catch {
       continue;
     }
@@ -44509,7 +44730,7 @@ function readLatestRadarSnapshot(directories = radarStateDirectories()) {
       if (!match) continue;
       let parsed;
       try {
-        parsed = JSON.parse(readFileSync3(path6.join(directory, entry), "utf8"));
+        parsed = JSON.parse(readFileSync4(path8.join(directory, entry), "utf8"));
       } catch {
         rejection = { reason: "state document is not readable JSON" };
         continue;
@@ -44533,7 +44754,7 @@ function readLatestRadarStatus(now = Date.now()) {
   for (const directory of statusDirectories()) {
     let entries;
     try {
-      entries = readdirSync2(directory);
+      entries = readdirSync3(directory);
     } catch {
       continue;
     }
@@ -44544,7 +44765,7 @@ function readLatestRadarStatus(now = Date.now()) {
       if (!Number.isInteger(pid) || pid <= 0) continue;
       let line;
       try {
-        line = readFileSync3(path6.join(directory, entry), "utf8");
+        line = readFileSync4(path8.join(directory, entry), "utf8");
       } catch {
         continue;
       }
@@ -44600,27 +44821,27 @@ for (const stream of [process.stdout, process.stderr]) {
 var PORT = Number(process.env.N1SSAN_PORT ?? 3210);
 var HOST = "127.0.0.1";
 var MAX_ITEMS = 100;
-var DATA_DIRECTORY = process.env.NODE_ENV === "test" && process.env.N1SSAN_TEST_CONFIG_DIR ? path7.resolve(process.env.N1SSAN_TEST_CONFIG_DIR) : path7.join(
-  process.env.LOCALAPPDATA ?? path7.join(os3.homedir(), "AppData", "Local"),
+var DATA_DIRECTORY = process.env.NODE_ENV === "test" && process.env.N1SSAN_TEST_CONFIG_DIR ? path9.resolve(process.env.N1SSAN_TEST_CONFIG_DIR) : path9.join(
+  process.env.LOCALAPPDATA ?? path9.join(os4.homedir(), "AppData", "Local"),
   "n1ssan",
   "configs"
 );
-var DATA_FILE = path7.join(DATA_DIRECTORY, "n1ssan-data.json");
-var LEGACY_STATE_FILE = path7.join(DATA_DIRECTORY, "n1ssan-legacy-loadout.json");
-var ARMORY_FILE = path7.join(DATA_DIRECTORY, "armory-data.json");
+var DATA_FILE = path9.join(DATA_DIRECTORY, "n1ssan-data.json");
+var LEGACY_STATE_FILE = path9.join(DATA_DIRECTORY, "n1ssan-legacy-loadout.json");
+var ARMORY_FILE = path9.join(DATA_DIRECTORY, "armory-data.json");
 var armoryStore = new ArmoryStore(ARMORY_FILE);
-var EQUIPMENT_FILE = path7.join(DATA_DIRECTORY, "armory-equipment.json");
+var EQUIPMENT_FILE = path9.join(DATA_DIRECTORY, "armory-equipment.json");
 var equipmentStore = new ArmoryEquipmentStore(EQUIPMENT_FILE);
-var ARMORY_INVENTORY_FILE = path7.join(DATA_DIRECTORY, "armory-inventory.json");
-var TOOLS_FILE = path7.join(DATA_DIRECTORY, "n1ssan-tools.json");
-var ARMORY_CONTAINERS_FILE = path7.join(DATA_DIRECTORY, "armory-containers.txt");
-var MODE_FILE = path7.join(DATA_DIRECTORY, "runtime-mode.json");
-var INITIATE_FILE = path7.join(DATA_DIRECTORY, "n1ssan-armory-initiate.json");
-var FEATURES_FILE = path7.join(DATA_DIRECTORY, "n1ssan-features.json");
-var LOADOUT_FILE = path7.join(DATA_DIRECTORY, "loadout-profiles.json");
+var ARMORY_INVENTORY_FILE = path9.join(DATA_DIRECTORY, "armory-inventory.json");
+var TOOLS_FILE = path9.join(DATA_DIRECTORY, "n1ssan-tools.json");
+var ARMORY_CONTAINERS_FILE = path9.join(DATA_DIRECTORY, "armory-containers.txt");
+var MODE_FILE = path9.join(DATA_DIRECTORY, "runtime-mode.json");
+var INITIATE_FILE = path9.join(DATA_DIRECTORY, "n1ssan-armory-initiate.json");
+var FEATURES_FILE = path9.join(DATA_DIRECTORY, "n1ssan-features.json");
+var LOADOUT_FILE = path9.join(DATA_DIRECTORY, "loadout-profiles.json");
 var loadoutStore = new LoadoutProfilesStore(LOADOUT_FILE);
-var ATTACHMENTS_FILE = path7.join(DATA_DIRECTORY, "armory-detected-attachments.json");
-var ATTACHMENTS_ACK_FILE = path7.join(DATA_DIRECTORY, "armory-attachments-ack.json");
+var ATTACHMENTS_FILE = path9.join(DATA_DIRECTORY, "armory-detected-attachments.json");
+var ATTACHMENTS_ACK_FILE = path9.join(DATA_DIRECTORY, "armory-attachments-ack.json");
 var runtimeCatalogue = buildLoadoutRuntimeCatalogue([
   ...skins_default,
   ...knife_skins_default
@@ -44890,15 +45111,15 @@ function hasActiveBrowserSession() {
   pruneBrowserSessions();
   return browserSessions.size > 0 || Date.now() < browserSessionGraceUntil;
 }
-var STATUS_DIRECTORY = path7.join(
-  process.env.LOCALAPPDATA ?? path7.join(os3.homedir(), "AppData", "Local"),
+var STATUS_DIRECTORY = path9.join(
+  process.env.LOCALAPPDATA ?? path9.join(os4.homedir(), "AppData", "Local"),
   "n1ssan",
   "status"
 );
 function hasLiveDllSession() {
   let entries;
   try {
-    entries = readdirSync3(STATUS_DIRECTORY);
+    entries = readdirSync4(STATUS_DIRECTORY);
   } catch {
     return false;
   }
@@ -45431,7 +45652,7 @@ async function readEquipmentCoverage() {
   const loadout = counts(equipmentStore.read(armoryDocument).assignments);
   let native = { T: 0, CT: 0 };
   try {
-    const raw = await readFile6(path7.join(DATA_DIRECTORY, "armory-native-equipment.json"), "utf8");
+    const raw = await readFile6(path9.join(DATA_DIRECTORY, "armory-native-equipment.json"), "utf8");
     const parsed = JSON.parse(raw);
     for (const profile of parsed.profiles ?? []) {
       const profileCounts = counts(profile.assignments ?? []);
@@ -45457,6 +45678,43 @@ app.get("/diagnostics", async (_req, res) => {
   });
   res.setHeader("Cache-Control", "no-store");
   res.json(document);
+});
+app.get("/online/players", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ data: readOnlineStatus() });
+});
+function controlFailure(res, error) {
+  if (error instanceof ControlError) {
+    res.status(409).json({ ok: false, code: error.code, error: error.message });
+    return;
+  }
+  console.error("Control action failed:", error);
+  res.status(500).json({ ok: false, code: "E_CONTROL_FAILED", error: "The control action failed." });
+}
+app.post("/control/reinject", async (_req, res) => {
+  try {
+    const message = await reinjectRuntime();
+    res.status(200).json({ ok: true, message });
+  } catch (error) {
+    controlFailure(res, error);
+  }
+});
+app.post("/control/restart-bridge", (_req, res) => {
+  try {
+    scheduleBridgeRestart();
+    res.status(202).json({ ok: true, message: "Restarting the Bridge. Reconnecting\u2026" });
+    setTimeout(() => process.exit(0), 350);
+  } catch (error) {
+    controlFailure(res, error);
+  }
+});
+app.post("/control/restart-game", async (_req, res) => {
+  try {
+    const message = await scheduleGameRestart();
+    res.status(202).json({ ok: true, message });
+  } catch (error) {
+    controlFailure(res, error);
+  }
 });
 app.get("/health", async (_req, res) => {
   res.json({
@@ -45562,10 +45820,10 @@ app.post("/skins", async (req, res) => {
     });
   }
 });
-var RADA_SWITCH_FILE = path7.join(DATA_DIRECTORY, "n1ssan-rada.json");
+var RADA_SWITCH_FILE = path9.join(DATA_DIRECTORY, "n1ssan-rada.json");
 function radarSwitchEnabled() {
   try {
-    const parsed = JSON.parse(readFileSync4(RADA_SWITCH_FILE, "utf8"));
+    const parsed = JSON.parse(readFileSync5(RADA_SWITCH_FILE, "utf8"));
     return parsed.enabled === true;
   } catch {
     return false;
@@ -45902,8 +46160,8 @@ app.get("/radar/diagnostics", (_req, res) => {
   });
 });
 if (process.env.N1SSAN_WEB_DIST) {
-  const webDistDirectory = path7.resolve(process.env.N1SSAN_WEB_DIST);
-  const webIndexFile = path7.join(webDistDirectory, "index.html");
+  const webDistDirectory = path9.resolve(process.env.N1SSAN_WEB_DIST);
+  const webIndexFile = path9.join(webDistDirectory, "index.html");
   app.get("/loadout", (_req, res, next) => {
     res.sendFile(webIndexFile, (err) => {
       if (err) next(err);

@@ -20,7 +20,9 @@ import RadaPanel from './RadaPanel'
 import { AppVersion } from '../../shared/components/AppVersion'
 import { LoadingPill } from '../../shared/components/LoadingPill'
 import { rememberSearch } from '../../shared/components/SearchSuggestions'
-import { fetchDiagnostics, conditionTone, type DiagnosticsDocument } from '../../shared/diagnostics'
+import { fetchDiagnostics, conditionTone, reinjectRuntime, restartBridge, restartGame, type DiagnosticsDocument } from '../../shared/diagnostics'
+import { fetchOnlineStatus, type OnlineStatus } from '../../shared/online'
+import { StatePanel } from '../../shared/components/StatePanel'
 import { ArmoryStatePanel } from './components/ArmoryStatePanel'
 import { fetchFeatures, saveFeatures, DEFAULT_FEATURES, type FeatureFlags } from '../../shared/features'
 import { markArmoryInitiated } from '../../shared/initiate'
@@ -195,6 +197,9 @@ export default function ObsidianApp() {
   const [features, setFeatures] = useState<FeatureFlags | null>(null)
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false)
   const [diagnosticsCopied, setDiagnosticsCopied] = useState(false)
+  const [onlineStatus, setOnlineStatus] = useState<OnlineStatus | null>(null)
+  const [controlBusy, setControlBusy] = useState<string | null>(null)
+  const [controlMessage, setControlMessage] = useState('')
 
   // The diagnostics panel reads the Bridge's consolidated document (DLL status
   // record + Bridge state + loader result) instead of showing placeholder rows.
@@ -216,6 +221,18 @@ export default function ObsidianApp() {
     return () => { cancelled = true }
   }, [])
 
+  // Online players come from the native Online module through the Bridge. The
+  // list refreshes while the page is open; a closed match shows the last view.
+  useEffect(() => {
+    let cancelled = false
+    const tick = () => {
+      fetchOnlineStatus().then(status => { if (!cancelled) setOnlineStatus(status) }).catch(() => {})
+    }
+    tick()
+    const timer = window.setInterval(tick, 5000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [])
+
   const changeFeatures = (next: FeatureFlags) => {
     setFeatures(next)
     saveFeatures(next).catch(error => {
@@ -229,6 +246,28 @@ export default function ObsidianApp() {
     fetchDiagnostics()
       .then(document => setDiagnostics(document))
       .finally(() => setDiagnosticsLoading(false))
+  }
+
+  const runControl = async (action: 'reinject' | 'restart-bridge' | 'restart-game', label: string) => {
+    if (action === 'restart-game' && !window.confirm('Restart Counter-Strike 2 and inject n1ssan again? The current match will close.')) return
+    setControlBusy(action)
+    setControlMessage(label + '…')
+    try {
+      const message = action === 'reinject'
+        ? await reinjectRuntime()
+        : action === 'restart-bridge'
+          ? await restartBridge()
+          : await restartGame()
+      setControlMessage(message)
+      const delay = action === 'restart-bridge' ? 4000 : 1500
+      if (action !== 'restart-game') {
+        window.setTimeout(() => { fetchDiagnostics().then(setDiagnostics).catch(() => {}) }, delay)
+      }
+    } catch (error) {
+      setControlMessage(error instanceof Error ? error.message : 'Action failed')
+    } finally {
+      setControlBusy(null)
+    }
   }
 
   // The badge polls the Bridge's diagnostics (DLL heartbeat + armory slot
@@ -1012,6 +1051,24 @@ export default function ObsidianApp() {
 
           {features && <div className="ob-extra-features">
             <ExtraFeaCard initial={features} onToggleChange={changeFeatures} />
+            <div className="ob-online-players">
+              <div className="ob-online-head">
+                <span>Online Players</span>
+                <small>{onlineStatus?.status || 'Not connected'}</small>
+              </div>
+              {onlineStatus && onlineStatus.peers.length > 0
+                ? <ul>
+                    {onlineStatus.peers.map(peer => (
+                      <li key={peer.steamId}>
+                        <span className="ob-online-name">{peer.name || `SteamID ${peer.steamId}`}</span>
+                        <em className={peer.answered ? 'is-n1ssan' : ''}>
+                          {peer.answered ? `n1ssan · ${peer.skins} skin${peer.skins === 1 ? '' : 's'}` : 'other player'}
+                        </em>
+                      </li>
+                    ))}
+                  </ul>
+                : <p>No players detected. Join a match with other n1ssan players.</p>}
+            </div>
           </div>}
         </aside>
 
@@ -1124,11 +1181,11 @@ export default function ObsidianApp() {
                   {wear && <span className="skin-wear">{wear}</span>}
                 </div>
               </article>
-            })}</div> : <div className="armory-empty">
-              <h3>Nothing on this shelf</h3>
-              <p>Try another filter, or add an item from the catalogue.</p>
-              <button className="btn btn-solid btn-small" onClick={() => { setCategory('All items'); setSearch('') }}>Clear filters</button>
-            </div>}
+            })}</div> : <StatePanel
+              kind="empty"
+              title="Nothing on this shelf"
+              action={<button className="btn btn-solid btn-small" onClick={() => { setCategory('All items'); setSearch('') }}>Clear filters</button>}
+            >Try another filter, or add an item from the catalogue.</StatePanel>}
 
             <div className="case-foot">
               <span>Skin cards carry float and seed. Small cards hold stickers, charms and tools.</span>
@@ -1195,7 +1252,7 @@ export default function ObsidianApp() {
       {dialog === 'detail' && selected && <section className="ob-dialog ob-detail-dialog"><div className="dialog-head"><div><h2>Item <span>details.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="detail-preview"><div className="detail-preview-art">{selected.skin.image && <img src={selected.skin.image} alt="" />}</div><div><small>{selected.skin.weapon}</small><h3>{selected.skin.name}</h3><span className="detail-rarity-line"><b className={`detail-rarity rarity-${rarityClass(selected.skin.rarity)}`}>{selected.skin.rarity}</b><i>·</i>{getCategory(selected.skin)}</span></div></div><div className="ob-fields">{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && <><label>FLOAT VALUE<input value={selected.item.float} onChange={e => updateSelected({ float: e.target.value })} inputMode="decimal" /></label><label>PAINT SEED<input value={selected.item.seed} onChange={e => updateSelected({ seed: String(Math.min(1000, Number(e.target.value.replace(/[^0-9]/g,'')) || 0)) })} inputMode="numeric" maxLength={4} placeholder="0–1000" />{getCategory(selected.skin) === 'Knives' && selected.skin.name === 'Case Hardened' && <small className="seed-hint">Use a seed from 0–1000. Blue Gem is determined by the Case Hardened paint seed.</small>}</label></>}{(selected.item.kind ?? 'skin') === 'skin' && isAgent(selected.skin) && <label className="field-wide">AGENT MODEL PATH<input value={selected.item.modelPath ?? ''} onChange={e => updateSelected({ modelPath: e.target.value })} placeholder="models/agents/ctm_..." /><small className="seed-hint">A model already mounted in CS2; empty keeps the agent's own. It is left alone when the model does not load.</small></label>}{((selected.item.kind ?? 'skin') === 'skin' || isStorageUnit(selected.skin)) && <label className="field-wide">CUSTOM NAME<input value={selected.item.customName ?? ''} onChange={e => updateSelected({ customName: e.target.value })} placeholder={isStorageUnit(selected.skin) ? 'Label this storage unit...' : 'Name this item...'} /></label>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && <button type="button" className={`stattrak-toggle ${selected.item.stattrak ? 'enabled' : ''}`} aria-pressed={selected.item.stattrak} onClick={() => updateSelected({ stattrak: !selected.item.stattrak, souvenir: false })}><span className="st-toggle-label">ST</span><span className="st-toggle-track"><i /></span></button>}{(selected.item.kind ?? 'skin') === 'skin' && !isAgent(selected.skin) && getCategory(selected.skin) !== 'Gloves' && getCategory(selected.skin) !== 'Knives' && <button type="button" className={`stattrak-toggle ${selected.item.souvenir ? 'enabled' : ''}`} aria-pressed={!!selected.item.souvenir} onClick={() => updateSelected({ souvenir: !selected.item.souvenir, stattrak: false })}><span className="st-toggle-label">SV</span><span className="st-toggle-track"><i /></span></button>}</div>{selected.item.attachments && (selected.item.attachments.stickers.length > 0 || selected.item.attachments.charm) && <div className="attach-panel"><div className="attach-preview-row">{[...selected.item.attachments.stickers].sort((a, b) => a.slot - b.slot).map(sticker => { const name = labelForKit('sticker', sticker.kitId); const image = imageForKit('sticker', sticker.kitId); return <div className="attach-preview-item" key={sticker.slot} title={`Slot ${sticker.slot + 1}: ${name} · wear ${sticker.wear.toFixed(3)} · rotation ${sticker.rotation.toFixed(1)}° · offset ${sticker.offsetX.toFixed(2)}, ${sticker.offsetY.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>ST</span>}</div><small>{name}</small></div>})}{selected.item.attachments.charm && (() => { const charm = selected.item.attachments.charm; const name = labelForKit('charm', charm.kitId); const image = imageForKit('charm', charm.kitId); return <div className="attach-preview-item attach-preview-charm" title={`Charm: ${name} · seed ${charm.seed} · position ${charm.x.toFixed(2)}, ${charm.y.toFixed(2)}, ${charm.z.toFixed(2)}`}><div className="attach-preview-art">{image ? <img src={image} alt={name} loading="lazy" /> : <span>CH</span>}</div><small>{name}</small></div>})()}</div></div>}{(selected.item.kind ?? 'skin') !== 'skin' && <div className="imported-item-note">Imported quantity: <strong>×{selected.item.quantity ?? 1}</strong> · Attach it from a weapon’s detail panel.</div>}<div className="dialog-actions">{storageReturnUnit && <button className="ob-button secondary" onClick={() => { setSelectedInstance(storageReturnUnit); setDialog('storage') }}>← Back to unit</button>}{isStorageUnit(selected.skin) && <button className="ob-button secondary" onClick={() => setDialog('storage')}>Contents</button>}{statTrakTool && (selected.item.kind ?? 'skin') === 'skin' && selected.item.stattrak && !selected.item.souvenir && <button className="ob-button secondary" onClick={() => setDialog('swap')}>Swap StatTrak</button>}<button className="ob-button shimmer-button remove-item-button" onClick={removeSelected}>Remove item</button><button className="ob-button shimmer-button" onClick={() => setDialog(null)}>Done</button></div></section>}
       {dialog === 'swap' && selected && <section className="ob-dialog ob-swap-dialog"><div className="dialog-head"><div><div className="ob-kicker">STATTRAK SWAP</div><h2>Swap <span>counts.</span></h2><p>Pick the item that trades its kill count with {selected.skin.name}. One StatTrak Swap Tool is used up.</p></div><button className="dialog-close" onClick={() => setDialog('detail')}>×</button></div>{(() => { const targets = items.filter(item => (item.kind ?? 'skin') === 'skin' && item.stattrak && item.instanceId !== selected.item.instanceId); if (targets.length === 0) return <p className="seed-hint">No other StatTrak item is in this profile.</p>; return <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: '10px', maxHeight: '44vh', overflowY: 'auto', marginTop: '14px' }}>{targets.map(item => { const skin = catalogueById.get(catalogueDefinitionId('skin', item.definitionId)); if (!skin) return null; return <button key={item.instanceId} style={{ background: 'none', border: '1px solid #2a2a30', borderRadius: '10px', padding: '8px', cursor: 'pointer', color: 'inherit', textAlign: 'center' }} onClick={() => swapStatTrak(item.instanceId)}><div className="catalogue-thumb">{skin.image && <img src={skin.image} alt="" loading="lazy" />}</div><small>{skin.weapon} | {skin.name}</small><small className="seed-hint">{Number(item.stattrakKills ?? 0)} kills</small></button> })}</div> })()}<div className="dialog-actions"><button className="ob-button secondary" onClick={() => setDialog('detail')}>Back</button></div></section>}
       {dialog === 'profiles' && <section className="ob-dialog ob-profiles-dialog"><div className="dialog-head"><div><h2>Manage <span>profiles.</span></h2></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="profile-list">{profiles.map(p => <div className={p.id === activeId ? 'profile-row current' : 'profile-row'} key={p.id}>{editingProfileId === p.id ? <div className="profile-rename"><input autoFocus value={editingProfileName} aria-label={`Rename ${p.name}`} onChange={e => setEditingProfileName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') saveProfileRename(p.id); if (e.key === 'Escape') setEditingProfileId(null) }} /><button className="profile-action-save" onClick={() => saveProfileRename(p.id)} disabled={!editingProfileName.trim()}>Save</button><button className="profile-action-cancel" onClick={() => setEditingProfileId(null)}>Cancel</button></div> : <><button className="profile-load" onClick={() => switchProfile(p.id)}><span className="profile-radio">{p.id === activeId && <i />}</span><span><strong>{p.name}</strong><small>{p.items.reduce((sum,item) => sum + (item.quantity ?? 1), 0)} items · Updated {new Date(p.updatedAt).toLocaleString()}</small></span></button><button className="profile-rename-trigger" title={`Rename ${p.name}`} aria-label={`Rename ${p.name}`} onClick={() => beginRenameProfile(p)}>✎</button><button className="profile-delete" title="Delete profile" onClick={() => deleteProfile(p.id)} disabled={profiles.length < 2}>×</button></>}</div>)}</div><div className="new-profile"><label>NEW PROFILE<input value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="e.g. Tournament setup" onKeyDown={e => { if (e.key === 'Enter') saveProfile() }} /></label><button className="ob-button shimmer-button" onClick={saveProfile} disabled={!profileName.trim()}>Create profile <span>＋</span></button></div></section>}
-      {dialog === 'diagnostics' && diagnostics && <section className="ob-dialog ob-diagnostics-dialog"><div className="dialog-head"><div><div className="ob-kicker">SYSTEM HEALTH</div><h2>Diagnostics<span>.</span></h2><p>Runtime condition from the DLL status record, the Bridge, and the loader.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className={`diagnostic-summary ${conditionTone(diagnostics.condition)}`}><span className={`diagnostic-state ${conditionTone(diagnostics.condition)}`} /><strong>{diagnostics.condition}</strong><small>protocol {diagnostics.protocol} · {new Date(diagnostics.generatedAt).toLocaleTimeString()}</small><button className="ob-button secondary diagnostic-refresh" onClick={refreshDiagnostics} disabled={diagnosticsLoading}>{diagnosticsLoading ? 'Refreshing…' : 'Refresh'}</button><button className="ob-button secondary diagnostic-refresh" onClick={async () => { try { await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)); setDiagnosticsCopied(true); window.setTimeout(() => setDiagnosticsCopied(false), 2000) } catch { setDiagnosticsCopied(false) } }}>{diagnosticsCopied ? 'Copied' : 'Copy report'}</button></div><div className="diagnostic-list">{diagnostics.sources.map(source => <div key={source.id}><span className={`diagnostic-state ${conditionTone(source.condition)}`} /><span><strong>{source.label}</strong><small>{source.message}</small><small className="diagnostic-action">{source.action}</small></span><b>{source.code}</b></div>)}</div>{diagnostics.armory && <ArmoryStatePanel armory={diagnostics.armory} />}<div className="dialog-foot">Live diagnostics from the Bridge on 127.0.0.1:3210 · codes match failure-taxonomy.md</div></section>}
+      {dialog === 'diagnostics' && diagnostics && <section className="ob-dialog ob-diagnostics-dialog"><div className="dialog-head"><div><div className="ob-kicker">SYSTEM HEALTH</div><h2>Diagnostics<span>.</span></h2><p>Runtime condition from the DLL status record, the Bridge, and the loader.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className={`diagnostic-summary ${conditionTone(diagnostics.condition)}`}><span className={`diagnostic-state ${conditionTone(diagnostics.condition)}`} /><strong>{diagnostics.condition}</strong><small>protocol {diagnostics.protocol} · {new Date(diagnostics.generatedAt).toLocaleTimeString()}</small><button className="ob-button secondary diagnostic-refresh" onClick={refreshDiagnostics} disabled={diagnosticsLoading}>{diagnosticsLoading ? 'Refreshing…' : 'Refresh'}</button><button className="ob-button secondary diagnostic-refresh" onClick={async () => { try { await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2)); setDiagnosticsCopied(true); window.setTimeout(() => setDiagnosticsCopied(false), 2000) } catch { setDiagnosticsCopied(false) } }}>{diagnosticsCopied ? 'Copied' : 'Copy report'}</button></div>{<div className="diagnostic-actions"><button className="ob-button secondary diagnostic-refresh" onClick={() => runControl('reinject', 'Re-injecting runtime')} disabled={!!controlBusy}>{controlBusy === 'reinject' ? 'Re-injecting…' : 'Re-inject runtime'}</button><button className="ob-button secondary diagnostic-refresh" onClick={() => runControl('restart-bridge', 'Restarting Bridge')} disabled={!!controlBusy}>{controlBusy === 'restart-bridge' ? 'Restarting…' : 'Restart Bridge'}</button><button className="ob-button secondary diagnostic-refresh" onClick={() => runControl('restart-game', 'Restarting CS2')} disabled={!!controlBusy} title="Close Counter-Strike 2 and start it again with n1ssan.">{controlBusy === 'restart-game' ? 'Restarting CS2…' : 'Restart CS2'}</button>{controlMessage && <span className="diagnostic-control-note">{controlMessage}</span>}</div>}<div className="diagnostic-list">{diagnostics.sources.map(source => <div key={source.id}><span className={`diagnostic-state ${conditionTone(source.condition)}`} /><span><strong>{source.label}</strong><small>{source.message}</small><small className="diagnostic-action">{source.action}</small></span><b>{source.code}</b></div>)}</div>{diagnostics.armory && <ArmoryStatePanel armory={diagnostics.armory} />}<div className="dialog-foot">Live diagnostics from the Bridge on 127.0.0.1:3210 · codes match failure-taxonomy.md</div></section>}
       {dialog === 'diagnostics' && !diagnostics && <section className="ob-dialog ob-diagnostics-dialog"><div className="dialog-head"><div><div className="ob-kicker">SYSTEM HEALTH</div><h2>Diagnostics<span>.</span></h2><p>Runtime and compatibility checks for the CS2 integration.</p></div><button className="dialog-close" onClick={() => setDialog(null)}>×</button></div><div className="diagnostic-list"><div><span className="diagnostic-state pending" /><span><strong>CS2 process detection</strong><small>Not connected · preview cannot inspect local processes</small></span><b>WAITING</b></div><div><span className="diagnostic-state online" /><span><strong>Bridge connection</strong><small>Armory inventory API is connected and persistent</small></span><b>ONLINE</b></div><div><span className="diagnostic-state pending" /><span><strong>Offsets &amp; signatures</strong><small>Version validation will report outdated definitions here</small></span><b>NOT CHECKED</b></div></div><div className="dialog-foot">{diagnosticsLoading ? 'Reading runtime status…' : 'No live diagnostics · start the launcher and the Bridge, then reopen this panel'}</div></section>}
     </div>}
     <BackToTop />

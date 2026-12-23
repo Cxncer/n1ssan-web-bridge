@@ -89,6 +89,26 @@ export type ArmoryFailureCode =
   | 'E_ARMORY_VALIDATION'
   | 'E_ARMORY_REJECTED'
 
+// Diagnostics panel actions. The Bridge runs the injector, restarts itself, or
+// restarts CS2 and injects again; it answers with a plain message.
+async function postControl(path: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const response = await fetcher(`${BRIDGE_URL}${path}`, { method: 'POST' })
+  let body: { ok?: boolean; message?: string; error?: string } = {}
+  try {
+    body = (await response.json()) as typeof body
+  } catch {
+    // A Bridge restart may close the connection before a body arrives.
+  }
+  if (!response.ok || body.ok === false) {
+    throw new Error(body.error ?? `Control action failed (HTTP ${response.status})`)
+  }
+  return body.message ?? 'Done.'
+}
+
+export const reinjectRuntime = (fetcher: typeof fetch = fetch) => postControl('/control/reinject', fetcher)
+export const restartBridge = (fetcher: typeof fetch = fetch) => postControl('/control/restart-bridge', fetcher)
+export const restartGame = (fetcher: typeof fetch = fetch) => postControl('/control/restart-game', fetcher)
+
 export function armoryFailureCode(status: number, reported: string | null): string {
   if (reported) return reported
   if (status === 409) return 'E_ARMORY_CONFLICT'

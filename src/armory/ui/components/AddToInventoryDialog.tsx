@@ -22,6 +22,7 @@ import {
 } from '../catalogue'
 import StickerFilter, { type FilterFacet, type FilterTab } from './StickerFilter'
 import { containerCatalogueRows } from '../../containers'
+import { StatePanel } from '../../../shared/components/StatePanel'
 
 // How many cards the catalogue draws at once. Stickers alone number over eleven
 // thousand, so the list grows a page at a time instead of rendering all of them.
@@ -421,7 +422,7 @@ export default function AddToInventoryDialog({
           </div>}
 
           {pickerLevel === 'root' && (baseWeaponsLoading
-            ? <div className="catalogue-state">Loading default weapon previews…</div>
+            ? <StatePanel kind="loading">Loading default weapon previews…</StatePanel>
             : weaponTiles.length || !query
               ? <div className="catalogue-weapon-grid">
                 <button className="catalogue-weapon-card catalogue-special-card" onClick={() => { setSkinGroup('knives'); setPickerLevel('models'); setSearch('') }}>
@@ -444,7 +445,7 @@ export default function AddToInventoryDialog({
                   </button>
                 ))}
               </div>
-              : <div className="catalogue-state">No matching weapons found.</div>)}
+              : <StatePanel kind="empty">No matching weapons found.</StatePanel>)}
 
           {pickerLevel === 'models' && <div className="catalogue-weapon-grid">
             {models.map(model => (
@@ -457,14 +458,14 @@ export default function AddToInventoryDialog({
 
           {pickerLevel === 'finishes' && (page.length
             ? grid(page)
-            : <div className="catalogue-state">No finishes found for {skinWeapon}.</div>)}
+            : <StatePanel kind="empty">No finishes found for {skinWeapon}.</StatePanel>)}
         </> : loading
-          ? <div className="catalogue-state">Loading {loadingLabel} catalogue…</div>
+          ? <StatePanel kind="loading">Loading {loadingLabel} catalogue…</StatePanel>
           : error && !page.length
-            ? <div className="catalogue-state">{error}</div>
+            ? <StatePanel kind="error">{error}</StatePanel>
             : page.length
               ? grid(page)
-              : <div className="catalogue-state">No matching items found.</div>}
+              : <StatePanel kind="empty">No matching items found.</StatePanel>}
       </div>
 
       {(category !== 'skin' || pickerLevel === 'finishes') && <div className="dialog-foot ob-add-foot">

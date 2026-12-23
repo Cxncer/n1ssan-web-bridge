@@ -3,9 +3,9 @@
 .extra-fea-card {
   position: relative;
   width: 220px;
-  height: 150px;
+  height: auto;
   box-sizing: border-box;
-  padding: 22px 20px;
+  padding: 14px 16px;
   border-radius: 18px;
   border: none;
   outline: none;
@@ -131,12 +131,12 @@
 .extra-fea-header {
   position: relative;
   z-index: 1;
-  margin-bottom: 24px;
+  margin-bottom: 10px;
 }
 
 .extra-fea-header h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: #f4f4f6;
@@ -147,7 +147,7 @@
   z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 8px;
 }
 
 .extra-fea-item {
@@ -165,7 +165,7 @@
 }
 
 .extra-fea-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 300;
   color: #f0f0f3;
   line-height: 1.2;
@@ -207,4 +207,91 @@
 
 .toggle-switch.on .toggle-thumb {
   transform: translateX(20px);
+}
+
+/* Online Players, under the Extra Features card. */
+.ob-online-players {
+  width: 220px;
+  box-sizing: border-box;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: #08020f;
+  color: #ffffff;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.ob-online-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ob-online-head span {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #d9c9f2;
+}
+.ob-online-head small {
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.5);
+  text-align: right;
+}
+.ob-online-players ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ob-online-players li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.ob-online-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f4f4f6;
+}
+.ob-online-players em {
+  flex: none;
+  font-style: normal;
+  font-size: 9px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.6);
+}
+.ob-online-players em.is-n1ssan {
+  background: rgba(147, 51, 234, 0.28);
+  color: #e3c9ff;
+}
+.ob-online-players p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* Diagnostic action row */
+.diagnostic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 24px 0;
+}
+.diagnostic-control-note {
+  flex-basis: 100%;
+  font: 10px 'DM Mono', monospace;
+  color: var(--n1-text-muted);
 }
