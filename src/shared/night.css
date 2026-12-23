@@ -236,7 +236,7 @@ html[data-theme="night"] .tab:hover { color: #fff; }
 html[data-theme="night"] .tab.is-active {
   color: #14243c;
   background: linear-gradient(180deg, #eaf2ff, #cddbf0);
-  box-shadow: 6px 18px rgba(0, 0, 0, 0.36), inset 0 1px 0 #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36), inset 0 1px 0 #fff;
 }
 html[data-theme="night"] .online {
   color: rgba(224, 238, 255, 0.86);
